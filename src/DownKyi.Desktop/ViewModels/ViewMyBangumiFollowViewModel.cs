@@ -103,6 +103,9 @@ internal partial class ViewMyBangumiFollowViewModel : ViewModelBase
         Medias = new RangeObservableCollection<BangumiFollowMedia>();
 
         #endregion
+
+        Medias.CollectionChanged += (_, _) => DownloadCommandGate.SetScope(
+            string.Join('\n', CreateDownloadItems().Select(item => $"{item.Kind}:{item.Source}")));
     }
 
     #region 命令申明
@@ -117,7 +120,7 @@ internal partial class ViewMyBangumiFollowViewModel : ViewModelBase
 
         ArrowBack.Fill = DictionaryResource.GetColor("ColorText");
 
-        CancelOperations();
+        CancelLoadOperations();
 
         if (TryNavigateBack())
         {
@@ -235,42 +238,41 @@ internal partial class ViewMyBangumiFollowViewModel : ViewModelBase
     public DownKyiAsyncDelegateCommand AddToDownloadCommand => _addToDownloadCommand ??= new DownKyiAsyncDelegateCommand(
         () => AddToDownloadAsync(true),
         _logger,
+        canExecute: () => !IsDisposed && Medias.Count > 0,
         executionGate: DownloadCommandGate);
 
-    /// <summary>
-    /// 添加选中项到下载列表事件
-    /// </summary>
     // 添加所有视频到下载列表事件
     private DownKyiAsyncDelegateCommand? _addAllToDownloadCommand;
 
     public DownKyiAsyncDelegateCommand AddAllToDownloadCommand => _addAllToDownloadCommand ??= new DownKyiAsyncDelegateCommand(
         () => AddToDownloadAsync(false),
         _logger,
+        canExecute: () => !IsDisposed && Medias.Count > 0,
         executionGate: DownloadCommandGate);
 
     private RelayCommand? _cancelDownloadPreparationCommand;
 
     public RelayCommand CancelDownloadPreparationCommand =>
-        _cancelDownloadPreparationCommand ??= new RelayCommand(() => _downloadCancellation?.Cancel());
+        _cancelDownloadPreparationCommand ??= new RelayCommand(() => CancelAndDispose(ref _downloadCancellation));
 
-    /// <summary>
-    /// 添加所有视频到下载列表事件
-    /// </summary>
     #endregion
 
-    /// <summary>
-    /// 添加到下载
-    /// </summary>
-    /// <param name="isOnlySelected"></param>
-    private async Task AddToDownloadAsync(bool isOnlySelected)
+    private ContentDownloadItem[] CreateDownloadItems()
     {
-        var cancellationToken = ReplaceCancellationSource(ref _downloadCancellation);
-        var items = Medias
+        return Medias
             .Select(media => new ContentDownloadItem(
                 $"{ParseEntrance.BangumiMediaUrl}md{media.MediaId}",
                 DownloadInfoKind.Bangumi,
                 media.IsSelected))
             .ToArray();
+    }
+
+    private async Task AddToDownloadAsync(bool isOnlySelected)
+    {
+        using var batchCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+            (_downloadCancellation ??= new CancellationTokenSource()).Token);
+        var cancellationToken = batchCancellation.Token;
+        var items = CreateDownloadItems();
         try
         {
             var addedCount = await _downloadCoordinator.AddAsync(
@@ -413,15 +415,20 @@ internal partial class ViewMyBangumiFollowViewModel : ViewModelBase
 
     public override void OnNavigatedFrom(AppNavigationContext navigationContext)
     {
-        CancelOperations();
+        CancelLoadOperations();
         IsEnabled = true;
         LoadingVisibility = false;
         base.OnNavigatedFrom(navigationContext);
     }
 
-    private void CancelOperations()
+    private void CancelLoadOperations()
     {
         CancelAndDispose(ref _loadCancellation);
+    }
+
+    private void CancelAllOperations()
+    {
+        CancelLoadOperations();
         CancelAndDispose(ref _downloadCancellation);
     }
 
@@ -429,7 +436,7 @@ internal partial class ViewMyBangumiFollowViewModel : ViewModelBase
     {
         if (disposing && !IsDisposed)
         {
-            CancelOperations();
+            CancelAllOperations();
             if (_pager != null)
             {
                 _pager.CurrentChanging -= OnCurrentChangedPager;

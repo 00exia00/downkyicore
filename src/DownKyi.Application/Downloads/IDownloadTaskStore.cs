@@ -9,6 +9,11 @@ public interface IDownloadTaskStore
 
     Task<OperationResult> AddAsync(DownloadTask task, CancellationToken cancellationToken);
 
+    Task<OperationResult> AddIfNoActiveDuplicateAsync(
+        DownloadTask task,
+        DownloadDuplicateQuery duplicateQuery,
+        CancellationToken cancellationToken);
+
     Task<OperationResult> UpdateAsync(
         DownloadTask task,
         long expectedVersion,
@@ -21,6 +26,10 @@ public interface IDownloadTaskStore
     Task<DownloadTask?> FindAsync(DownloadTaskId taskId, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<DownloadTask>> GetUnfinishedAsync(CancellationToken cancellationToken);
+
+    Task<DownloadDuplicateMatches> FindDuplicatesAsync(
+        DownloadDuplicateQuery duplicateQuery,
+        CancellationToken cancellationToken);
 
     Task<bool> IsOutputPathReservedAsync(
         string basePath,

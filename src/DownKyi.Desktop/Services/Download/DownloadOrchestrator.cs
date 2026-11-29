@@ -186,6 +186,8 @@ internal sealed class DownloadOrchestrator : IDownloadRuntime
         {
             await foreach (var taskId in reader.ReadAllAsync(shutdownToken).ConfigureAwait(false))
             {
+                var safeTaskId = DownloadDiagnosticLogger.GetSafeId(taskId.Value);
+                using var operationScope = _logger.BeginOperationScope(safeTaskId, safeTaskId);
                 CancellationTokenSource? execution = null;
                 var ownsExecution = false;
                 try

@@ -1,7 +1,7 @@
 # Bilibili API Contract Audit
 
 Audit date: 2026-07-29
-Last targeted contract update: 2026-08-09 (PR #120 danmaku sequence bound)
+Last targeted contract update: 2026-10-28 (space settings empty-array compatibility)
 Code baseline: v1.1.0 integration candidate `355ef7cb773b3dff67cf5adc56fba942ba77fcf5`
 Scope: every fixed Bilibili HTTP endpoint under `DownKyi.Core/BiliApi`, plus the authenticated read-only subset used by account workflows
 
@@ -37,6 +37,8 @@ Status values:
 | `api.bilibili.com/x/space/myinfo` | `UserInfo.GetMyInfo`; current account details | GET, `data`, Cookie required | `current`; AUTH-LIVE returned HTTP 200/code 0 and the required account envelope without persisting any values; NEMO marks authenticated | Keep. Generic nonzero-code rejection and required-payload behavior apply. |
 | `passport.bilibili.com/x/passport-login/web/qrcode/generate` | `LoginQr.GetLoginUrl`; create an isolated QR login session | GET, `data.url/qrcode_key`, anonymous | `current`; LIVE code 0; NEMO login map agrees | Keep. Probe never emits the generated key or URL. Deterministic tests keep login cookies synthetic. |
 | `passport.bilibili.com/x/passport-login/web/qrcode/poll` | `LoginQr.GetLoginStatus`; poll QR state and capture response cookies | GET, `data`, generated key required; successful response may set session cookies | `fixed/current`; NEMO login map agrees; full live poll intentionally not persisted | The same isolated session owns generate, poll and HTTPS Bilibili callback hops. The exact `passport.biligame.com/x/passport-login/web/crossDomain` landing terminates traversal without receiving a request. Parent-domain poll/callback cookies override legacy landing-query values, are atomically persisted with encoding provenance, reloaded and accepted only after `/nav` returns `isLogin=true`; failed or canceled validation restores the previous file. Deterministic coverage is in `BilibiliLoginSessionTests`, `LoginHelperTests` and `LoginCoordinatorTests`. |
+
+| `api.bilibili.com/x/polymer/web-dynamic/v1/feed/space` | `UserSpace.GetDynamicPageAsync`; uploader dynamic video feed | GET, `data`, optional login | `current`; cursor is validated as nonempty and advancing | Keep. Dynamic archive items are filtered by author and BVID before append; `DynamicFeedContractTests` covers cursor failures. |
 
 ## Ordinary Video, Playback And Media Metadata
 
@@ -82,7 +84,7 @@ Dynamic media dependencies are not fixed API endpoints: subtitle JSON addresses 
 
 | Endpoint | Owner and purpose | Contract/auth | Status and evidence | Decision and regression coverage |
 |---|---|---|---|---|
-| `space.bilibili.com/ajax/settings/getSettings` | `UserSpace.GetSpaceSettings`; space banner settings | GET, legacy `{status,data}` | `legacy-working`; LIVE returned HTTP 200 with expected envelope | Keep while active. No maintained replacement with equivalent banner semantics was confirmed. |
+| `space.bilibili.com/ajax/settings/getSettings` | Compatibility-only `UserSpace.GetSpaceSettings`; no active profile caller | Legacy `{status,data}`; `data` can be an object or empty array | `retired-from-product`; profile loading must not depend on this endpoint | Public profiles use `top_photo_v2.l_img`, then `l_200h_img`, then `top_photo`. Legacy `bfs/` paths resolve against the image CDN. The bundled background remains visible until the remote image loads. Personal profile loading uses `/x/space/myinfo` and a local background. `UserSpacePageCoordinatorTests` rejects any call to the retired endpoint. |
 | `api.bilibili.com/x/space/wbi/acc/info` | `UserInfo.GetUserInfoForSpace`; public profile | GET, WBI, `data` | `current`; NEMO agrees; unsigned LIVE control was risk-rejected | Keep. WBI provider owns refresh/retry; schema failure is typed. |
 | `api.bilibili.com/x/space/wbi/arc/search` | `UserSpace.GetPublicationPage`; publications and search | GET, WBI, `data` | `current`; NEMO/YT agree; deterministic publication fixtures | Keep. Gate 2 tests cover query/page retention and exact totals. |
 | `api.bilibili.com/x/polymer/web-space/seasons_series_list` | `UserSpace.GetSeasonsSeries`; collection index | GET, `data` | `current`; LIVE code 0; NEMO/YT agree | Keep. This is the replacement family for retired channels. |

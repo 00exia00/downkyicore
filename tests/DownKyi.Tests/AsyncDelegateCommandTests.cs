@@ -157,6 +157,82 @@ public sealed class AsyncDelegateCommandTests
         Assert.Equal(1, Volatile.Read(ref firstExecutionCount));
     }
 
+    [Theory]
+    [InlineData(false, "success")]
+    [InlineData(true, "success")]
+    [InlineData(false, "failure")]
+    [InlineData(true, "failure")]
+    [InlineData(false, "cancellation")]
+    [InlineData(true, "cancellation")]
+    public async Task ScopedExecutionsKeepTheirOwnLockAcrossPageChangesAndCompletionOrder(
+        bool secondFinishesFirst, string outcome)
+    {
+        var gate = new DownKyiAsyncCommandGate();
+        var requests = new List<TaskCompletionSource>();
+        var logger = new RecordingLogger();
+        var command = new DownKyiAsyncDelegateCommand(() =>
+        {
+            var request = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            requests.Add(request);
+            return request.Task;
+        }, logger, executionGate: gate);
+        var sibling = new DownKyiAsyncDelegateCommand(() => Task.CompletedTask, logger, executionGate: gate);
+
+        gate.SetScope("page 1");
+        command.Execute(null);
+        Assert.False(command.CanExecute(null));
+        Assert.False(sibling.CanExecute(null));
+        command.Execute(null);
+        Assert.Single(requests);
+
+        gate.SetScope("page 2");
+        Assert.True(command.CanExecute(null));
+        Assert.True(sibling.CanExecute(null));
+        command.Execute(null);
+        Assert.Equal(2, requests.Count);
+
+        gate.SetScope("page 1");
+        Assert.False(command.CanExecute(null));
+        gate.SetScope("page 2");
+        Assert.False(command.CanExecute(null));
+
+        var firstFinished = secondFinishesFirst ? 1 : 0;
+        foreach (var index in new[] { firstFinished, 1 - firstFinished })
+        {
+            var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnChanged(object? sender, EventArgs args) => changed.TrySetResult();
+            gate.IsExecutingChanged += OnChanged;
+            try
+            {
+                switch (outcome)
+                {
+                    case "failure":
+                        requests[index].SetException(new IOException("fixture failure"));
+                        break;
+                    case "cancellation":
+                        requests[index].SetCanceled(new CancellationToken(canceled: true));
+                        break;
+                    default:
+                        requests[index].SetResult();
+                        break;
+                }
+
+                await changed.Task.WaitAsync(TestContext.Current.CancellationToken).ConfigureAwait(true);
+            }
+            finally
+            {
+                gate.IsExecutingChanged -= OnChanged;
+            }
+
+            gate.SetScope($"page {index + 1}");
+            Assert.True(command.CanExecute(null));
+            Assert.True(sibling.CanExecute(null));
+            gate.SetScope($"page {2 - index}");
+            Assert.Equal(index != firstFinished, command.CanExecute(null));
+            Assert.Equal(index != firstFinished, sibling.CanExecute(null));
+        }
+    }
+
     private static Task ObserveCompletion(DownKyiAsyncDelegateCommand command)
     {
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

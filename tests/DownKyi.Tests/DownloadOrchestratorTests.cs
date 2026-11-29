@@ -358,6 +358,36 @@ public sealed class DownloadOrchestratorTests
             return Task.FromResult(OperationResult.Success());
         }
 
+        public Task<OperationResult> AddIfNoActiveDuplicateAsync(
+            DownloadTask task,
+            DownloadDuplicateQuery duplicateQuery,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            lock (_sync)
+            {
+                if (_tasks.Values.Any(candidate =>
+                        candidate.Phase != DownloadPhase.Completed
+                        && duplicateQuery.Matches(candidate)))
+                {
+                    return Task.FromResult(OperationResult.Failure(new OperationError(
+                        "download.store.active_duplicate",
+                        "Equivalent task already exists.",
+                        OperationErrorKind.Conflict)));
+                }
+
+                if (!_tasks.TryAdd(task.Id, task))
+                {
+                    return Task.FromResult(OperationResult.Failure(new OperationError(
+                        "download.store.conflict",
+                        "Task already exists.",
+                        OperationErrorKind.Conflict)));
+                }
+
+                return Task.FromResult(OperationResult.Success());
+            }
+        }
+
         public Task<OperationResult> UpdateAsync(
             DownloadTask task,
             long expectedVersion,
@@ -416,6 +446,21 @@ public sealed class DownloadOrchestratorTests
             {
                 return Task.FromResult<IReadOnlyList<DownloadTask>>(
                     _tasks.Values.Where(task => task.Phase != DownloadPhase.Completed).ToArray());
+            }
+        }
+
+        public Task<DownloadDuplicateMatches> FindDuplicatesAsync(
+            DownloadDuplicateQuery duplicateQuery,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            lock (_sync)
+            {
+                return Task.FromResult(new DownloadDuplicateMatches(
+                    _tasks.Values.FirstOrDefault(task =>
+                        task.Phase != DownloadPhase.Completed && duplicateQuery.Matches(task)),
+                    _tasks.Values.FirstOrDefault(task =>
+                        task.Phase == DownloadPhase.Completed && duplicateQuery.Matches(task))));
             }
         }
 

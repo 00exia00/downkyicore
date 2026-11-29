@@ -143,6 +143,11 @@ public sealed class DownloadProgressWriteBehindTests
         public Task<OperationResult> AddAsync(DownloadTask task, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
 
+        public Task<OperationResult> AddIfNoActiveDuplicateAsync(
+            DownloadTask task,
+            DownloadDuplicateQuery duplicateQuery,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
+
         public Task<OperationResult> UpdateAsync(
             DownloadTask task,
             long expectedVersion,
@@ -172,6 +177,10 @@ public sealed class DownloadProgressWriteBehindTests
 
         public Task<IReadOnlyList<DownloadTask>> GetUnfinishedAsync(CancellationToken cancellationToken) =>
             throw new NotSupportedException();
+
+        public Task<DownloadDuplicateMatches> FindDuplicatesAsync(
+            DownloadDuplicateQuery duplicateQuery,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task<bool> IsOutputPathReservedAsync(
             string basePath,

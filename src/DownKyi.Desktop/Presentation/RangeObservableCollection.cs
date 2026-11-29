@@ -19,16 +19,18 @@ internal sealed class RangeObservableCollection<T> : ObservableCollection<T>
 
     public void AddRange(IEnumerable<T> items)
     {
-        var added = items as ICollection<T> ?? items.ToList();
-        if (added.Count == 0) return;
+        ArgumentNullException.ThrowIfNull(items);
+        var added = items.ToArray();
+        if (added.Length == 0) return;
 
         CheckReentrancy();
+        var startIndex = Count;
         foreach (var item in added)
         {
             Items.Add(item);
         }
 
-        RaiseReset();
+        NotifyRangeChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Add, added, startIndex));
     }
 
     public void ReplaceRange(IEnumerable<T> items)
@@ -42,13 +44,13 @@ internal sealed class RangeObservableCollection<T> : ObservableCollection<T>
             Items.Add(item);
         }
 
-        RaiseReset();
+        NotifyRangeChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
     }
 
-    private void RaiseReset()
+    private void NotifyRangeChanged(NotifyCollectionChangedEventArgs change)
     {
         OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
         OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
-        OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+        OnCollectionChanged(change);
     }
 }

@@ -64,7 +64,7 @@ internal sealed class ResolvePlaybackStage : IDownloadPipelineStage
         DownloadActivityPresenter.Reset(downloading);
         await _presenter.ShowParsingAsync(context, cancellationToken).ConfigureAwait(true);
 
-        if (downloading.PlayUrl != null)
+        if (!context.NeedsMedia || downloading.PlayUrl != null)
         {
             return DownloadStageResult.Success(Name);
         }

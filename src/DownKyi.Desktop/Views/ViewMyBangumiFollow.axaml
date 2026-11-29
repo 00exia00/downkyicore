@@ -295,15 +295,9 @@
                 <Grid
                     Grid.Column="1"
                     HorizontalAlignment="Center"
-                    VerticalAlignment="Center"
-                    IsVisible="{Binding !DownloadCommandGate.IsExecuting}">
+                    VerticalAlignment="Center">
                     <custom:CustomPager DataContext="{Binding Pager}" />
                 </Grid>
-
-                <custom:DownloadPreparationStatus
-                    Grid.Column="1"
-                    CancelCommand="{Binding CancelDownloadPreparationCommand}"
-                    IsActive="{Binding DownloadCommandGate.IsExecuting}" />
 
                 <Button
                     Grid.Column="2"

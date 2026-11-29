@@ -139,10 +139,20 @@ public sealed class ParseEntranceContractTests
     }
 
     [Theory]
+    [InlineData("https://space.bilibili.com/928123/video")]
+    [InlineData("https://space.bilibili.com/928123/upload/video?tid=17#list")]
+    public void UserSpaceSubpagesResolveToTheProfileOwner(string input)
+    {
+        Assert.True(ParseEntrance.IsUserUrl(input));
+        Assert.Equal(928123, ParseEntrance.GetUserId(input));
+    }
+
+    [Theory]
     [InlineData("https://space.bilibili.com.evil/928123")]
     [InlineData("https://evil.example/space.bilibili.com/928123")]
     [InlineData("https://space.bilibili.com/user928123")]
-    [InlineData("https://space.bilibili.com/928123/video")]
+    [InlineData("https://space.bilibili.com/upload/928123/video")]
+    [InlineData("https://space.bilibili.com/9223372036854775808/upload/video")]
     [InlineData("https://space.bilibili.com/")]
     public void SpoofedOrMalformedUserSpaceUrlsAreRejected(string input)
     {

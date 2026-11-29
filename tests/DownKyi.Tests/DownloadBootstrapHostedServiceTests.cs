@@ -7,6 +7,7 @@ using DownKyi.Infrastructure.Time;
 using DownKyi.Platform;
 using DownKyi.Services.Download;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DownKyi.Tests;
@@ -107,6 +108,7 @@ public sealed class DownloadBootstrapHostedServiceTests
                 TestContext.Current.CancellationToken)).IsSuccess);
             using var runtime = new RecordingDownloadRuntime();
             var queueGateway = new DownloadTaskQueueGateway();
+            var logger = new RecordingLogger<DownloadBootstrapHostedService>();
             using var service = new DownloadBootstrapHostedService(
                 new DownloadListState(),
                 projections,
@@ -114,7 +116,7 @@ public sealed class DownloadBootstrapHostedServiceTests
                 new RecordingRuntimeFactory(runtime),
                 queueGateway,
                 new ImmediateUiDispatcher(),
-                NullLogger<DownloadBootstrapHostedService>.Instance);
+                logger);
 
             await service.StartAsync(TestContext.Current.CancellationToken);
 
@@ -124,6 +126,11 @@ public sealed class DownloadBootstrapHostedServiceTests
             var recovered = Assert.IsType<DownloadTask>(
                 await tasks.FindAsync(interrupted.Id, TestContext.Current.CancellationToken));
             Assert.Equal(DownloadPhase.Queued, recovered.Phase);
+            Assert.Contains(
+                logger.Messages,
+                message => message.Contains(
+                    "recovered=1; enqueued=2",
+                    StringComparison.Ordinal));
             await service.StopAsync(TestContext.Current.CancellationToken);
         }
         finally
@@ -195,6 +202,26 @@ public sealed class DownloadBootstrapHostedServiceTests
         public IDownloadRuntime Create()
         {
             return runtime;
+        }
+    }
+
+    private sealed class RecordingLogger<T> : ILogger<T>
+    {
+        public List<string> Messages { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            Messages.Add(formatter(state, exception));
         }
     }
 
@@ -326,6 +353,11 @@ public sealed class DownloadBootstrapHostedServiceTests
             return Task.FromResult(OperationResult.Success());
         }
 
+        public Task<OperationResult> AddIfNoActiveDuplicateAsync(
+            DownloadTask task,
+            DownloadDuplicateQuery duplicateQuery,
+            CancellationToken cancellationToken) => AddAsync(task, cancellationToken);
+
         public Task<OperationResult> UpdateAsync(
             DownloadTask task,
             long expectedVersion,
@@ -350,6 +382,11 @@ public sealed class DownloadBootstrapHostedServiceTests
         {
             return Task.FromResult(unfinished ?? (IReadOnlyList<DownloadTask>)Array.Empty<DownloadTask>());
         }
+
+        public Task<DownloadDuplicateMatches> FindDuplicatesAsync(
+            DownloadDuplicateQuery duplicateQuery,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new DownloadDuplicateMatches(null, null));
 
         public Task<bool> IsOutputPathReservedAsync(
             string basePath,

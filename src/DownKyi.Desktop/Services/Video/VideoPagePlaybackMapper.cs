@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using DownKyi.Core.BiliApi.BiliUtils;
+using DownKyi.Core.BiliApi.VideoStream;
 using DownKyi.Core.BiliApi.VideoStream.Models;
 using DownKyi.Core.Settings;
 using DownKyi.Core.Utils;
@@ -28,43 +29,21 @@ internal static class VideoPagePlaybackMapper
         // 视频流信息
         page.PlayUrl = playUrl;
 
+        page.VideoQualityList = [];
+        page.VideoQuality = new VideoQuality();
+        page.AudioQualityFormatList = [];
+        page.AudioQualityFormat = string.Empty;
+
         // 获取设置
         var userInfo = settings.User;
-        var defaultQuality = settings.Video.Quality;
+        var defaultQuality = GetPreferredVideoQuality(settings);
         var videoCodecs = settings.Video.VideoCodecs;
         var defaultAudioQuality = settings.Video.AudioQuality;
 
-        // 未登录时，最高仅720P
-        if (userInfo.Mid == -1)
+        if (playUrl.Dash is { } dash
+            && (dash.Video.Count > 0 || dash.Audio.Count > 0
+                || dash.Dolby?.Audio.Count > 0 || !string.IsNullOrWhiteSpace(dash.Flac?.Audio?.BaseAddress)))
         {
-            if (defaultQuality > 64)
-            {
-                defaultQuality = 64;
-            }
-        }
-
-        // 非大会员账户登录时，如果设置的画质高于1080P，则这里限制为1080P
-        if (!userInfo.IsVip)
-        {
-            if (defaultQuality > 80)
-            {
-                defaultQuality = 80;
-            }
-        }
-
-        if (playUrl.Dash != null)
-        {
-            // 如果video列表或者audio列表没有内容，则返回false
-            if (playUrl.Dash.Video == null)
-            {
-                return;
-            }
-
-            if (playUrl.Dash.Video.Count == 0)
-            {
-                return;
-            }
-
             // 音质
             page.AudioQualityFormatList = GetAudioQualityFormatList(playUrl, defaultAudioQuality);
             if (page.AudioQualityFormatList.Count > 0)
@@ -80,7 +59,10 @@ internal static class VideoPagePlaybackMapper
             }
 
             // 时长
-            page.Duration = Format.FormatDuration(playUrl.Dash.Duration);
+            if (playUrl.Dash.Duration > 0)
+            {
+                page.Duration = Format.FormatDuration(playUrl.Dash.Duration);
+            }
 
             return;
         }
@@ -93,18 +75,36 @@ internal static class VideoPagePlaybackMapper
             var quality = new VideoQuality
             {
                 Quality = playUrl.Quality,
-                QualityFormat = qns.First(x => x.Id == playUrl.Quality).Name,
+                QualityFormat = qns.FirstOrDefault(x => x.Id == playUrl.Quality)?.Name
+                                ?? playUrl.Quality.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 VideoCodecList = codeIds.Where(x => x.Id == playUrl.VideoCodecid)
                     .Select(x => x.Name)
                     .ToList(),
-                SelectedVideoCodec = codeIds.First(x => x.Id == playUrl.VideoCodecid).Name
+                SelectedVideoCodec = codeIds.FirstOrDefault(x => x.Id == playUrl.VideoCodecid)?.Name
+                                     ?? string.Empty
             };
 
             page.VideoQualityList = new List<VideoQuality> { quality };
             page.VideoQuality = page.VideoQualityList[0];
-            page.Duration = Format.FormatDuration(playUrl.Durl.Select(x => x.Length).Sum() / 1000);
+            var duration = playUrl.Durl.Select(x => x.Length).Sum() / 1000;
+            if (duration > 0)
+            {
+                page.Duration = Format.FormatDuration(duration);
+            }
             return;
         }
+    }
+
+    internal static PlaybackRequirements GetRequirements(ApplicationSettings settings) => new(
+        GetPreferredVideoQuality(settings), settings.Video.Content.DownloadAudio,
+        settings.Video.Content.DownloadVideo, settings.Video.VideoCodecs,
+        settings.Video.AudioQuality > 31000 ? settings.Video.AudioQuality - 1000 : settings.Video.AudioQuality);
+
+    internal static int GetPreferredVideoQuality(ApplicationSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var maximum = settings.User.Mid == -1 ? 64 : settings.User.IsVip ? int.MaxValue : 80;
+        return Math.Min(settings.Video.Quality, maximum);
     }
 
     /// <summary>
@@ -147,7 +147,7 @@ internal static class VideoPagePlaybackMapper
 
         if (audioQualities[4].Id <= defaultAudioQuality - 1000 && playUrl.Dash.Flac != null)
         {
-            if (playUrl.Dash.Flac.Audio != null)
+            if (!string.IsNullOrWhiteSpace(playUrl.Dash.Flac.Audio?.BaseAddress))
             {
                 ListHelper.AddUnique(audioQualityFormatList, audioQualities[4].Name);
             }
@@ -186,12 +186,6 @@ internal static class VideoPagePlaybackMapper
 
         foreach (var video in playUrl.Dash.Video)
         {
-            // 画质id大于设置画质时，跳过
-            if (video.Id > defaultQuality)
-            {
-                continue;
-            }
-
             // 非大会员账户登录时
             if (!userInfo.IsVip)
             {
@@ -282,6 +276,9 @@ internal static class VideoPagePlaybackMapper
             }
         }
 
-        return videoQualityList;
+        return videoQualityList
+            .OrderBy(quality => quality.Quality > defaultQuality)
+            .ThenBy(quality => quality.Quality > defaultQuality ? quality.Quality : -quality.Quality)
+            .ToList();
     }
 }

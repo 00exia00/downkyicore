@@ -6,6 +6,7 @@ using DownKyi.Application.Diagnostics;
 using DownKyi.Core.Aria2cNet.Server;
 using DownKyi.Core.Settings;
 using DownKyi.Core.Utils;
+using DownKyi.Domain.Downloads;
 using Microsoft.Extensions.Logging;
 
 namespace DownKyi.Services.Download;
@@ -41,16 +42,20 @@ internal sealed class DownloadDiagnosticLogger
 
     public void LogAriaTaskStart(
         string source,
+        DownloadTaskId downloadTaskId,
         string? gid,
         int urlCount,
         NetworkApplicationSettings settings)
     {
+        ArgumentNullException.ThrowIfNull(downloadTaskId);
         ArgumentNullException.ThrowIfNull(settings);
-        var taskId = ShortId(gid);
-        using var scope = _logger.BeginOperationScope(taskId, taskId);
+        var taskId = GetSafeId(downloadTaskId.Value);
+        var transferId = GetSafeId(gid);
+        using var scope = _logger.BeginOperationScope(transferId, taskId);
         _logger.LogInformationMessage(
             $"source={source}; Aria task started " +
             $"task={taskId}; " +
+            $"transfer={transferId}; " +
             $"highSpeed={IsHighSpeedEnabled(settings)}; " +
             $"urlCount={urlCount}; " +
             $"split={settings.AriaSplit}; " +
@@ -62,27 +67,38 @@ internal sealed class DownloadDiagnosticLogger
 
     public void LogBuiltInTaskStart(
         string source,
-        string taskId,
+        DownloadTaskId downloadTaskId,
+        string transferIdentity,
         int urlCount,
         int chunkCount,
         int parallelCount,
         NetworkApplicationSettings settings)
     {
+        ArgumentNullException.ThrowIfNull(downloadTaskId);
         ArgumentNullException.ThrowIfNull(settings);
-        var safeTaskId = ShortId(taskId);
-        using var scope = _logger.BeginOperationScope(safeTaskId, safeTaskId);
+        var safeTaskId = GetSafeId(downloadTaskId.Value);
+        var transferId = GetSafeId(transferIdentity);
+        using var scope = _logger.BeginOperationScope(transferId, safeTaskId);
         _logger.LogInformationMessage(
             $"source={source}; Built-in task started " +
             $"task={safeTaskId}; " +
+            $"transfer={transferId}; " +
             $"highSpeed={IsHighSpeedEnabled(settings)}; " +
             $"urlCount={urlCount}; " +
             $"chunkCount={chunkCount}; " +
             $"parallelCount={parallelCount}");
     }
 
-    public void LogSpeed(string source, string taskId, long completedLength, long totalLength, long bytesPerSecond)
+    public void LogSpeed(
+        string source,
+        DownloadTaskId downloadTaskId,
+        string transferIdentity,
+        long completedLength,
+        long totalLength,
+        long bytesPerSecond)
     {
-        var key = $"{source}:{taskId}";
+        ArgumentNullException.ThrowIfNull(downloadTaskId);
+        var key = $"{source}:{transferIdentity}";
         var now = DateTimeOffset.UtcNow;
 
         if (_lastSpeedLogTimes.TryGetValue(key, out var last) && now - last < SpeedLogInterval)
@@ -91,11 +107,13 @@ internal sealed class DownloadDiagnosticLogger
         }
 
         _lastSpeedLogTimes[key] = now;
-        var safeTaskId = ShortId(taskId);
-        using var scope = _logger.BeginOperationScope(safeTaskId, safeTaskId);
+        var safeTaskId = GetSafeId(downloadTaskId.Value);
+        var transferId = GetSafeId(transferIdentity);
+        using var scope = _logger.BeginOperationScope(transferId, safeTaskId);
         _logger.LogInformationMessage(
             $"source={source}; Download speed " +
             $"task={safeTaskId}; " +
+            $"transfer={transferId}; " +
             $"speed={Format.FormatSpeedWithBandwidth(bytesPerSecond)}; " +
             $"progress={Format.FormatFileSize(completedLength)}/{Format.FormatFileSize(totalLength)}");
     }
@@ -110,7 +128,7 @@ internal sealed class DownloadDiagnosticLogger
         return bytesPerSecond <= 0 ? "unlimited" : Format.FormatSpeedWithBandwidth(bytesPerSecond);
     }
 
-    private static string ShortId(string? value)
+    internal static string GetSafeId(string? value)
     {
         if (string.IsNullOrWhiteSpace(value))
         {

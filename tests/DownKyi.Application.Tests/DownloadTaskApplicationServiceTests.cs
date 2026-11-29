@@ -277,6 +277,11 @@ public sealed class DownloadTaskApplicationServiceTests
             }
         }
 
+        public Task<OperationResult> AddIfNoActiveDuplicateAsync(
+            DownloadTask task,
+            DownloadDuplicateQuery duplicateQuery,
+            CancellationToken cancellationToken) => AddAsync(task, cancellationToken);
+
         public Task<OperationResult> UpdateAsync(
             DownloadTask task,
             long expectedVersion,
@@ -317,6 +322,23 @@ public sealed class DownloadTaskApplicationServiceTests
 
         public Task<IReadOnlyList<DownloadTask>> GetUnfinishedAsync(CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<DownloadTask>>(Current == null ? [] : [Current]);
+
+        public Task<DownloadDuplicateMatches> FindDuplicatesAsync(
+            DownloadDuplicateQuery duplicateQuery,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var active = Current != null
+                && Current.Phase != DownloadPhase.Completed
+                && duplicateQuery.Matches(Current)
+                    ? Current
+                    : null;
+            var completed = Current?.Phase == DownloadPhase.Completed
+                && duplicateQuery.Matches(Current)
+                    ? Current
+                    : null;
+            return Task.FromResult(new DownloadDuplicateMatches(active, completed));
+        }
 
         public Task<bool> IsOutputPathReservedAsync(
             string basePath,

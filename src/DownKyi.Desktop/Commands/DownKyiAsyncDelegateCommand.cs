@@ -50,12 +50,12 @@ internal class DownKyiAsyncDelegateCommand<T> : ICommand
 
     public void Execute(object? parameter)
     {
-        if (!CanExecute(parameter) || !_executionGate.TryEnter())
+        if (!CanExecute(parameter) || !_executionGate.TryEnter(out var scope))
         {
             return;
         }
 
-        _ = ExecuteAsync(parameter);
+        _ = ExecuteAsync(parameter, scope);
     }
 
     public void NotifyCanExecuteChanged()
@@ -63,7 +63,7 @@ internal class DownKyiAsyncDelegateCommand<T> : ICommand
         OnCanExecuteChanged();
     }
 
-    private async Task ExecuteAsync(object? parameter)
+    private async Task ExecuteAsync(object? parameter, object scope)
     {
         try
         {
@@ -97,7 +97,7 @@ internal class DownKyiAsyncDelegateCommand<T> : ICommand
         }
         finally
         {
-            _executionGate.Exit();
+            _executionGate.Exit(scope);
         }
     }
 

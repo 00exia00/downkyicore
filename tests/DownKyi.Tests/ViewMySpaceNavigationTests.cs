@@ -180,6 +180,10 @@ public sealed class ViewMySpaceNavigationTests : IDisposable
 
     private sealed class StubUserSpacePageCoordinator : IUserSpacePageCoordinator
     {
+        public Task<DynamicVideoPageSnapshot> LoadDynamicVideoPageAsync(
+            long mid, string? offset, CancellationToken cancellationToken) =>
+            Task.FromResult(new DynamicVideoPageSnapshot([], false, string.Empty));
+
         public Task<PublicationPageSnapshot> LoadPublicationPageAsync(
             long mid,
             int page,

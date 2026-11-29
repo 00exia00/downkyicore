@@ -45,5 +45,39 @@ public class UserInfoForSpace : BaseModel
     [JsonProperty("is_followed")] public bool IsFollowed { get; set; }
 
     [JsonProperty("top_photo")] public string TopPhoto { get; set; } = string.Empty;
-    // ...
+    [JsonProperty("top_photo_v2")] public SpaceTopPhoto? TopPhotoV2 { get; set; }
+
+    [JsonIgnore]
+    public Uri? BackgroundUri => ResolvePhotoUri(TopPhotoV2?.LargeImage)
+        ?? ResolvePhotoUri(TopPhotoV2?.BannerImage)
+        ?? ResolvePhotoUri(TopPhoto);
+
+    private static Uri? ResolvePhotoUri(string? address)
+    {
+        if (string.IsNullOrWhiteSpace(address)) return null;
+
+        var url = address.Trim();
+        if (url.StartsWith("bfs/", StringComparison.Ordinal) || url.StartsWith("/bfs/", StringComparison.Ordinal))
+        {
+            url = "https://i0.hdslb.com/" + url.TrimStart('/');
+        }
+        else if (url.StartsWith("//", StringComparison.Ordinal))
+        {
+            url = "https:" + url;
+        }
+        else if (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+        {
+            url = "https://" + url["http://".Length..];
+        }
+
+        return Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps
+            ? uri
+            : null;
+    }
+}
+
+public sealed class SpaceTopPhoto : BaseModel
+{
+    [JsonProperty("l_img")] public string? LargeImage { get; set; }
+    [JsonProperty("l_200h_img")] public string? BannerImage { get; set; }
 }

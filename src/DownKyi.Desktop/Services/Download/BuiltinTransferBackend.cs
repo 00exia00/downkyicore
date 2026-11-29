@@ -113,6 +113,7 @@ internal sealed class BuiltinTransferBackend : ITransferBackend
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _diagnosticLogger.LogBuiltInTaskStart(
             Name,
+            request.TaskId,
             localFileName,
             request.Urls.Count,
             configuration.ChunkCount,
@@ -147,6 +148,7 @@ internal sealed class BuiltinTransferBackend : ITransferBackend
                 request.PublishProgress(progress);
                 _diagnosticLogger.LogSpeed(
                     Name,
+                    request.TaskId,
                     localFileName,
                     args.ReceivedBytesSize,
                     args.TotalBytesToReceive,

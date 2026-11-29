@@ -127,10 +127,15 @@ public sealed partial class AriaClient
         // 转换为json字符串
         string sendJson = JsonConvert.SerializeObject(ariaSend, Formatting.Indented, jsonSetting);
         // 向服务器请求数据
-        var result = await _requestAsync(
-            _rpcUri,
-            sendJson,
-            cancellationToken).ConfigureAwait(false);
+        string? result;
+        try
+        {
+            result = await _requestAsync(_rpcUri, sendJson, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("aria2 RPC transport timed out.", exception);
+        }
         if (result == null)
         {
             throw new HttpRequestException("aria2 RPC retry attempts were exhausted.");

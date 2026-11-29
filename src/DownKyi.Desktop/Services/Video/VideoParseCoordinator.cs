@@ -206,6 +206,7 @@ internal sealed class VideoParseCoordinator
                 input,
                 settingsStore,
                 client,
+                new VideoInfoService(settingsStore, tagProvider, wbiKeyProvider, client),
                 cancellationToken).ConfigureAwait(false),
             VideoInputKind.Cheese => await CheeseInfoService.CreateAsync(
                 input,

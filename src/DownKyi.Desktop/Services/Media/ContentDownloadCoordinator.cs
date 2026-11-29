@@ -54,7 +54,9 @@ internal sealed class ContentInfoServiceFactory : IContentInfoServiceFactory
     {
         ArgumentNullException.ThrowIfNull(item);
         cancellationToken.ThrowIfCancellationRequested();
-        if (item.Kind == DownloadInfoKind.Video)
+        var streamType = PlayStreamTypeResolver.ResolvePlayStreamType(item.Source)
+                         ?? (item.Kind == DownloadInfoKind.Video ? PlayStreamType.Video : PlayStreamType.Bangumi);
+        if (streamType == PlayStreamType.Video)
         {
             return await VideoInfoService.CreateAsync(
                 item.Source,
@@ -65,14 +67,17 @@ internal sealed class ContentInfoServiceFactory : IContentInfoServiceFactory
                 cancellationToken).ConfigureAwait(false);
         }
 
-        return item.Kind switch
+        return streamType switch
         {
-            DownloadInfoKind.Bangumi => await BangumiInfoService.CreateAsync(
+            PlayStreamType.Bangumi => await BangumiInfoService.CreateAsync(
                 item.Source,
                 _settingsStore,
                 _client,
+                new VideoInfoService(_settingsStore, _tagProvider, _wbiKeyProvider, _client),
                 cancellationToken).ConfigureAwait(false),
-            _ => throw new ArgumentOutOfRangeException(nameof(item), item.Kind, null)
+            PlayStreamType.Cheese => await CheeseInfoService.CreateAsync(
+                item.Source, _settingsStore, _client, cancellationToken).ConfigureAwait(false),
+            _ => throw new ArgumentOutOfRangeException(nameof(item), streamType, null)
         };
     }
 }
@@ -87,9 +92,12 @@ internal interface IContentDownloadCoordinator
 
 internal sealed class ContentDownloadCoordinator : IContentDownloadCoordinator
 {
+    internal static readonly TimeSpan DefaultItemPreparationTimeout = TimeSpan.FromSeconds(45);
+
     private readonly IAddToDownloadServiceFactory _serviceFactory;
     private readonly IContentInfoServiceFactory _infoServiceFactory;
     private readonly ILogger<ContentDownloadCoordinator> _logger;
+    private readonly TimeSpan _itemPreparationTimeout;
 
     public ContentDownloadCoordinator(
         IAddToDownloadServiceFactory serviceFactory,
@@ -102,10 +110,25 @@ internal sealed class ContentDownloadCoordinator : IContentDownloadCoordinator
         IAddToDownloadServiceFactory serviceFactory,
         IContentInfoServiceFactory infoServiceFactory,
         ILogger<ContentDownloadCoordinator> logger)
+        : this(
+            serviceFactory,
+            infoServiceFactory,
+            logger,
+            DefaultItemPreparationTimeout)
+    {
+    }
+
+    internal ContentDownloadCoordinator(
+        IAddToDownloadServiceFactory serviceFactory,
+        IContentInfoServiceFactory infoServiceFactory,
+        ILogger<ContentDownloadCoordinator> logger,
+        TimeSpan itemPreparationTimeout)
     {
         _serviceFactory = serviceFactory ?? throw new ArgumentNullException(nameof(serviceFactory));
         _infoServiceFactory = infoServiceFactory ?? throw new ArgumentNullException(nameof(infoServiceFactory));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(itemPreparationTimeout, TimeSpan.Zero);
+        _itemPreparationTimeout = itemPreparationTimeout;
     }
 
     public async Task<int?> AddAsync(
@@ -156,29 +179,72 @@ internal sealed class ContentDownloadCoordinator : IContentDownloadCoordinator
     {
         return Task.Run(async () =>
         {
-            var addedCount = 0;
+            var services = new List<IInfoService>(items.Length);
             var processedCount = 0;
+            var skippedCount = 0;
             foreach (var item in items)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var infoService = await _infoServiceFactory
-                    .CreateAsync(item, cancellationToken)
-                    .ConfigureAwait(false);
-                addToDownloadSession.SetVideoInfoService(infoService);
-                addToDownloadSession.GetVideo();
-                await addToDownloadSession
-                    .ParseVideoAsync(infoService, cancellationToken)
-                    .ConfigureAwait(false);
-                cancellationToken.ThrowIfCancellationRequested();
-                addedCount += await addToDownloadSession
-                    .AddToDownload(directory, cancellationToken: cancellationToken)
-                    .ConfigureAwait(false);
                 processedCount++;
-                _logger.LogDebugMessage($"Prepared download item {processedCount} of {items.Length}.");
+                try
+                {
+                    IInfoService infoService;
+                    using (var itemCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                    {
+                        itemCancellation.CancelAfter(_itemPreparationTimeout);
+                        infoService = await _infoServiceFactory
+                            .CreateAsync(item, itemCancellation.Token)
+                            .ConfigureAwait(false);
+                    }
+
+                    cancellationToken.ThrowIfCancellationRequested();
+                    services.Add(infoService);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (OperationCanceledException)
+                {
+                    skippedCount++;
+                    _logger.LogWarningMessage(
+                        $"Download item preparation timed out; item={processedCount}/{items.Length}; " +
+                        $"kind={item.Kind}; timeoutSeconds={_itemPreparationTimeout.TotalSeconds:0}.");
+                }
+                catch (Exception exception) when (IsRecoverableItemFailure(exception))
+                {
+                    skippedCount++;
+                    _logger.LogWarningMessage(
+                        $"Download item preparation failed; item={processedCount}/{items.Length}; " +
+                        $"kind={item.Kind}; error={exception.GetType().Name}.");
+                }
+
+                _logger.LogDebugMessage(
+                    $"Processed download item {processedCount} of {items.Length}; " +
+                    $"prepared={services.Count}; skipped={skippedCount}.");
             }
 
-            return addedCount;
+            if (skippedCount > 0)
+            {
+                _logger.LogWarningMessage(
+                    $"Download preparation skipped {skippedCount} of {items.Length} item(s); " +
+                    $"prepared={services.Count}.");
+            }
+
+            return await addToDownloadSession.AddBatchAsync(services, directory, cancellationToken)
+                .ConfigureAwait(false);
         }, cancellationToken);
+    }
+
+    private static bool IsRecoverableItemFailure(Exception exception)
+    {
+        return exception is HttpRequestException
+            or IOException
+            or DownKyi.Core.BiliApi.BilibiliApiResponseException
+            or ArgumentException
+            or FormatException
+            or TimeoutException
+            or Newtonsoft.Json.JsonException;
     }
 
     private static PlayStreamType ToPlayStreamType(DownloadInfoKind kind)

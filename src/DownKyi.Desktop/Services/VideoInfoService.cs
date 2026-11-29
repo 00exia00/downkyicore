@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using DownKyi.Application.Bilibili;
+using DownKyi.Core.BiliApi;
 using DownKyi.Core.BiliApi.BiliUtils;
 using DownKyi.Core.BiliApi.Models;
 using DownKyi.Core.BiliApi.Sign;
@@ -332,34 +333,58 @@ internal class VideoInfoService : IInfoService
     /// 获取视频流的信息，从VideoPage返回
     /// </summary>
     /// <param name="page"></param>
-    public async Task<PlayUrl?> GetVideoStreamAsync(
+    public async Task ResolvePageIdentityAsync(
         VideoPage page,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(page);
         cancellationToken.ThrowIfCancellationRequested();
-        var videoParseType = _settingsStore.Current.Video.VideoParseType;
+        if (page.Cid <= 0)
+        {
+            var view = await LoadVideoViewAsync(
+                _wbiKeyProvider,
+                _client,
+                string.IsNullOrWhiteSpace(page.Bvid) ? null : page.Bvid,
+                page.Avid,
+                cancellationToken).ConfigureAwait(false);
+            var parts = view?.Pages;
+            var part = page.Page > 0
+                ? parts?.FirstOrDefault(item => item.Page == page.Page)
+                : parts is { Count: > 0 } ? parts[0] : null;
+            if (view == null || part == null)
+            {
+                throw new BilibiliApiResponseException(
+                    nameof(GetVideoStreamAsync),
+                    "The requested video part could not be resolved.");
+            }
+
+            page.Avid = view.Aid;
+            page.Bvid = view.Bvid;
+            page.Cid = part.Cid;
+            page.Page = part.Page;
+        }
+
+    }
+
+    public Task<PlayUrl?> GetVideoStreamAsync(VideoPage page, CancellationToken cancellationToken = default) =>
+        GetVideoStreamAsync(page, VideoPagePlaybackMapper.GetRequirements(_settingsStore.Current), cancellationToken);
+
+    public async Task<PlayUrl?> GetVideoStreamAsync(
+        VideoPage page, PlaybackRequirements requirements, CancellationToken cancellationToken)
+    {
+        await ResolvePageIdentityAsync(page, cancellationToken).ConfigureAwait(false);
         return await WbiRequestExecutor.ExecuteAsync(
             _wbiKeyProvider,
-            (keys, unixTimeSeconds) => videoParseType switch
-            {
-                0 => _client.GetVideoPlayUrlAsync(
-                    keys,
-                    unixTimeSeconds,
-                    page.Avid,
-                    page.Bvid,
-                    page.Cid,
-                    cancellationToken: cancellationToken),
-                1 => _client.GetVideoPlayUrlWebPageAsync(
-                    keys,
-                    unixTimeSeconds,
-                    page.Avid,
-                    page.Bvid,
-                    page.Cid,
-                    page.Page,
-                    cancellationToken),
-                _ => Task.FromResult<PlayUrl?>(null)
-            },
+            (keys, unixTimeSeconds) => _client.GetVideoPlayUrlWithFallbackAsync(
+                keys,
+                unixTimeSeconds,
+                page.Avid,
+                page.Bvid,
+                page.Cid,
+                page.Page,
+                requirements,
+                preferWebPage: true,
+                cancellationToken),
             TimeProvider.System,
             cancellationToken).ConfigureAwait(false);
     }

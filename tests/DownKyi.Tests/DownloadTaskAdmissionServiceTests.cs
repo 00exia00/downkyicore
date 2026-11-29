@@ -49,6 +49,108 @@ public sealed class DownloadTaskAdmissionServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ConcurrentEquivalentAdmissionsOnlyPersistAndQueueOneTask()
+    {
+        Directory.CreateDirectory(_directory);
+        using var store = CreateStore();
+        var clock = new SystemClock();
+        using var tasks = new DownloadTaskApplicationService(store, clock);
+        using var projections = new DownloadTaskProjectionStore(tasks, clock);
+        var listState = new DownloadListState();
+        var queue = new RecordingDownloadTaskQueue();
+        using var admission = new DownloadTaskAdmissionService(listState, tasks, projections, queue);
+        var basePath = Path.Combine(_directory, "same-media");
+        var first = CreateItem("first-media", basePath);
+        var second = CreateItem("second-media", basePath);
+        first.DownloadBase.Cid = 123_456;
+        second.DownloadBase.Cid = 123_456;
+
+        var admitted = await Task.WhenAll(
+            admission.AdmitAsync(first, true, TestContext.Current.CancellationToken),
+            admission.AdmitAsync(second, true, TestContext.Current.CancellationToken)).ConfigureAwait(true);
+
+        Assert.Single(admitted, value => value);
+        Assert.Single(admitted, value => !value);
+        Assert.Single(await tasks.GetUnfinishedAsync(TestContext.Current.CancellationToken));
+        Assert.Single(listState.Downloading);
+        Assert.Single(queue.Enqueued);
+    }
+
+    [Fact]
+    public async Task EquivalentAdmissionWithSuffixDisabledSkipsBeforeTestingTheOccupiedPath()
+    {
+        Directory.CreateDirectory(_directory);
+        using var store = CreateStore();
+        var clock = new SystemClock();
+        using var tasks = new DownloadTaskApplicationService(store, clock);
+        using var projections = new DownloadTaskProjectionStore(tasks, clock);
+        var queue = new RecordingDownloadTaskQueue();
+        using var admission = new DownloadTaskAdmissionService(new DownloadListState(), tasks, projections, queue);
+        var first = CreateItem("first", Path.Combine(_directory, "same-path"));
+        var duplicate = CreateItem("duplicate", first.DownloadBase.FilePath);
+        first.DownloadBase.Cid = duplicate.DownloadBase.Cid = 123_457;
+
+        Assert.True(await admission.AdmitAsync(first, false, TestContext.Current.CancellationToken));
+        Assert.False(await admission.AdmitAsync(duplicate, false, TestContext.Current.CancellationToken));
+
+        Assert.Single(queue.Enqueued);
+    }
+
+    [Fact]
+    public async Task IndependentAdmissionServicesResolveConcurrentOutputReservations()
+    {
+        Directory.CreateDirectory(_directory);
+        using var firstStore = CreateStore();
+        using var secondStore = CreateStore();
+        var clock = new SystemClock();
+        using var firstTasks = new DownloadTaskApplicationService(firstStore, clock);
+        using var secondTasks = new DownloadTaskApplicationService(secondStore, clock);
+        await firstStore.InitializeAsync(TestContext.Current.CancellationToken);
+        await secondStore.InitializeAsync(TestContext.Current.CancellationToken);
+        using var firstProjection = new DownloadTaskProjectionStore(firstTasks, clock);
+        using var secondProjection = new DownloadTaskProjectionStore(secondTasks, clock);
+        var queue = new RecordingDownloadTaskQueue();
+        using var firstAdmission = new DownloadTaskAdmissionService(new DownloadListState(), firstTasks, firstProjection, queue);
+        using var secondAdmission = new DownloadTaskAdmissionService(new DownloadListState(), secondTasks, secondProjection, queue);
+        var items = Enumerable.Range(0, 12).Select(index => CreateItem($"race-{index}", Path.Combine(_directory, "shared"))).ToArray();
+
+        var results = await Task.WhenAll(items.Select((item, index) => Task.Run(() =>
+            (index % 2 == 0 ? firstAdmission : secondAdmission)
+                .AdmitAsync(item, true, TestContext.Current.CancellationToken), TestContext.Current.CancellationToken)));
+
+        Assert.All(results, Assert.True);
+        var persisted = await firstTasks.GetUnfinishedAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(12, persisted.Count);
+        Assert.Equal(12, persisted.Select(task => task.Output.BasePath).Distinct(DownloadOutputPathResolver.PlatformComparer).Count());
+        Assert.Equal(12, queue.Enqueued.Count);
+    }
+
+    [Fact]
+    public async Task CallerCancellationAfterPersistenceDoesNotAbandonTheQueuedTask()
+    {
+        Directory.CreateDirectory(_directory);
+        using var store = CreateStore();
+        var clock = new SystemClock();
+        using var tasks = new DownloadTaskApplicationService(store, clock);
+        using var projections = new DownloadTaskProjectionStore(tasks, clock);
+        using var cancellation = new CancellationTokenSource();
+        tasks.TaskChanged += (_, change) =>
+        {
+            if (change.Kind == DownloadTaskChangeKind.Added)
+            {
+                cancellation.Cancel();
+            }
+        };
+        var queue = new RecordingDownloadTaskQueue();
+        using var admission = new DownloadTaskAdmissionService(new DownloadListState(), tasks, projections, queue);
+
+        Assert.True(await admission.AdmitAsync(CreateItem("committed", Path.Combine(_directory, "committed")), true, cancellation.Token));
+
+        Assert.Single(queue.Enqueued);
+        Assert.Single(await tasks.GetUnfinishedAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
     public async Task FailedRetryableTaskRetainsItsOutputReservation()
     {
         Directory.CreateDirectory(_directory);
@@ -260,6 +362,12 @@ public sealed class DownloadTaskAdmissionServiceTests : IDisposable
             DownloadTask task,
             CancellationToken cancellationToken) => inner.AddAsync(task, cancellationToken);
 
+        public Task<OperationResult> AddIfNoActiveDuplicateAsync(
+            DownloadTask task,
+            DownloadDuplicateQuery duplicateQuery,
+            CancellationToken cancellationToken) =>
+            inner.AddIfNoActiveDuplicateAsync(task, duplicateQuery, cancellationToken);
+
         public Task<OperationResult> UpdateAsync(
             DownloadTask task,
             long expectedVersion,
@@ -281,6 +389,11 @@ public sealed class DownloadTaskAdmissionServiceTests : IDisposable
             GetUnfinishedCallCount++;
             return inner.GetUnfinishedAsync(cancellationToken);
         }
+
+        public Task<DownloadDuplicateMatches> FindDuplicatesAsync(
+            DownloadDuplicateQuery duplicateQuery,
+            CancellationToken cancellationToken) =>
+            inner.FindDuplicatesAsync(duplicateQuery, cancellationToken);
 
         public Task<bool> IsOutputPathReservedAsync(
             string basePath,

@@ -85,6 +85,7 @@ public sealed class ApplicationLogProviderTests : IDisposable
 
             var path = Assert.Single(GetEventFiles());
             Assert.Equal("2026-07-18", Directory.GetParent(path)?.Name);
+            Assert.Equal($"events-{Environment.ProcessId}.jsonl", Path.GetFileName(path));
             var line = Assert.Single(await File.ReadAllLinesAsync(path, cancellationToken).ConfigureAwait(true));
             using var document = JsonDocument.Parse(line);
             var root = document.RootElement;

@@ -4,6 +4,26 @@ namespace DownKyi.Core.BiliApi.BiliUtils;
 
 public static partial class ParseEntrance
 {
+    public static int GetVideoPageNumber(string input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        if (Uri.TryCreate(input, UriKind.Absolute, out var uri))
+        {
+            foreach (var parameter in uri.Query.TrimStart('?').Split('&'))
+            {
+                var pair = parameter.Split('=', 2);
+                if (pair.Length == 2 && pair[0] == "p"
+                    && int.TryParse(pair[1], System.Globalization.NumberStyles.None,
+                        System.Globalization.CultureInfo.InvariantCulture, out var page) && page > 0)
+                {
+                    return page;
+                }
+            }
+        }
+
+        return 1;
+    }
+
     public static bool IsAvId(string input)
     {
         ArgumentNullException.ThrowIfNull(input);

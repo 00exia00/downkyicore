@@ -95,6 +95,13 @@ internal partial class ViewUserSpaceViewModel : ViewModelBase
             return;
         }
 
+        if (banner.Id == 4)
+        {
+            Navigation.Navigate(new AppNavigationRequest(
+                AppRoute.Publication, AppRoute.UserSpace, new DynamicVideoNavigationPayload(mid)));
+            return;
+        }
+
         var parameters = new Dictionary<string, object?>
         {
             ["object"] = banner.NavigationData,
@@ -251,9 +258,7 @@ internal partial class ViewUserSpaceViewModel : ViewModelBase
 
             ArrowBack.Fill = DictionaryResource.GetColor("ColorText");
             TopNavigationBg = DictionaryResource.GetColor("ColorMask100");
-            Background = snapshot.Settings != null
-                ? $"https://i0.hdslb.com/{snapshot.Settings.Toutu.Limg}"
-                : "avares://DownKyi.Desktop/Resources/backgound/9-绿荫秘境.png";
+            Background = snapshot.Background;
 
             ViewVisibility = true;
             LoadingVisibility = false;
@@ -276,6 +281,14 @@ internal partial class ViewUserSpaceViewModel : ViewModelBase
                 IsSelected = true
             });
         }
+
+        TabLeftBanners.Add(new TabLeftBanner
+        {
+            Id = 4,
+            Icon = NormalIcon.Instance().VideoUp,
+            IconColor = "#FF02B5DA",
+            Title = "动态中的影片"
+        });
 
         // 合集和列表
         var seasonsSeries = snapshot.SeasonsSeries;

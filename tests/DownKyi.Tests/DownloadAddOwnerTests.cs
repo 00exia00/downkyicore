@@ -20,8 +20,10 @@ public sealed class DownloadAddOwnerTests : IDisposable
     [Fact]
     public async Task ActiveDuplicateIsSkippedAndReported()
     {
-        using var context = new DuplicatePolicyContext(AppDialogOutcome.Canceled);
-        context.ListState.AddDownloading(CreateDownloadingItem());
+        var queued = DownloadTaskProjectionMapper.CreateNewTask(
+            CreateDownloadingItem(),
+            DateTimeOffset.UnixEpoch);
+        using var context = new DuplicatePolicyContext(AppDialogOutcome.Canceled, queued);
 
         var shouldSkip = await context.Policy.ShouldSkipAsync(
             CreatePage(),
@@ -48,6 +50,23 @@ public sealed class DownloadAddOwnerTests : IDisposable
         Assert.True(shouldSkip);
         Assert.Single(context.ListState.Downloaded);
         Assert.Equal(0, context.Store.UpdateCount);
+        Assert.Equal(0, context.Dialogs.ShowCount);
+    }
+
+    [Fact]
+    public async Task PersistedCompletedDuplicateIsFoundWhenHistoryProjectionIsEmpty()
+    {
+        var completed = CreateCompletedTask();
+        using var context = new DuplicatePolicyContext(AppDialogOutcome.Canceled, completed);
+
+        var shouldSkip = await context.Policy.ShouldSkipAsync(
+            CreatePage(),
+            CreateVideoQuality(),
+            DownKyi.Core.Settings.RepeatDownloadStrategy.JumpOver,
+            TestContext.Current.CancellationToken);
+
+        Assert.True(shouldSkip);
+        Assert.Empty(context.ListState.Downloaded);
         Assert.Equal(0, context.Dialogs.ShowCount);
     }
 
@@ -86,7 +105,7 @@ public sealed class DownloadAddOwnerTests : IDisposable
     }
 
     [Fact]
-    public async Task AcceptedDuplicateConfirmationDeletesPersistedRecordBeforeAllowingTask()
+    public async Task AcceptedDuplicateConfirmationPreservesHistoryBeforeAllowingTask()
     {
         using var context = DuplicatePolicyContext.WithCompleted(AppDialogOutcome.Accepted);
 
@@ -97,9 +116,9 @@ public sealed class DownloadAddOwnerTests : IDisposable
             TestContext.Current.CancellationToken);
 
         Assert.False(shouldSkip);
-        Assert.Empty(context.ListState.Downloaded);
-        Assert.Equal(1, context.Store.UpdateCount);
-        Assert.Equal(DownloadPhase.Deleted, context.Store.Current?.Phase);
+        Assert.Single(context.ListState.Downloaded);
+        Assert.Equal(0, context.Store.UpdateCount);
+        Assert.Equal(DownloadPhase.Completed, context.Store.Current?.Phase);
         Assert.Equal(1, context.Dialogs.ShowCount);
     }
 
@@ -308,8 +327,7 @@ public sealed class DownloadAddOwnerTests : IDisposable
             Notifications = new RecordingNotificationService();
             Dialogs = new StubDialogService(outcome);
             Policy = new DownloadDuplicatePolicy(
-                ListState,
-                _projectionStore,
+                _taskService,
                 Notifications,
                 Dialogs);
         }
@@ -326,15 +344,7 @@ public sealed class DownloadAddOwnerTests : IDisposable
 
         public static DuplicatePolicyContext WithCompleted(AppDialogOutcome outcome)
         {
-            var queued = DownloadTaskProjectionMapper.CreateNewTask(
-                CreateDownloadingItem(),
-                DateTimeOffset.UnixEpoch);
-            Assert.True(queued.Start(DateTimeOffset.UnixEpoch.AddSeconds(1))
-                .TryGetValue(out var started));
-            Assert.True(started.Complete(
-                new DownloadCompletion(2, "finished", null),
-                DateTimeOffset.UnixEpoch.AddSeconds(2))
-                .TryGetValue(out var completed));
+            var completed = CreateCompletedTask();
             var context = new DuplicatePolicyContext(outcome, completed);
             context.ListState.AddDownloaded(DownloadTaskProjectionMapper.ToDownloadedItem(completed));
             return context;
@@ -345,6 +355,20 @@ public sealed class DownloadAddOwnerTests : IDisposable
             _projectionStore.Dispose();
             _taskService.Dispose();
         }
+    }
+
+    private static DownloadTask CreateCompletedTask()
+    {
+        var queued = DownloadTaskProjectionMapper.CreateNewTask(
+            CreateDownloadingItem(),
+            DateTimeOffset.UnixEpoch);
+        Assert.True(queued.Start(DateTimeOffset.UnixEpoch.AddSeconds(1))
+            .TryGetValue(out var started));
+        Assert.True(started.Complete(
+            new DownloadCompletion(2, "finished", null),
+            DateTimeOffset.UnixEpoch.AddSeconds(2))
+            .TryGetValue(out var completed));
+        return completed;
     }
 
     private sealed class RecordingNotificationService : IUserNotificationService
@@ -391,6 +415,11 @@ public sealed class DownloadAddOwnerTests : IDisposable
             return Task.FromResult(OperationResult.Success());
         }
 
+        public Task<OperationResult> AddIfNoActiveDuplicateAsync(
+            DownloadTask task,
+            DownloadDuplicateQuery duplicateQuery,
+            CancellationToken cancellationToken) => AddAsync(task, cancellationToken);
+
         public Task<OperationResult> ClearHistoryAsync(CancellationToken cancellationToken) =>
             Task.FromResult(OperationResult.Success());
 
@@ -412,6 +441,23 @@ public sealed class DownloadAddOwnerTests : IDisposable
             int pageSize,
             CancellationToken cancellationToken) =>
             Task.FromResult(new DownloadHistoryPage(Array.Empty<DownloadTask>(), null));
+
+        public Task<DownloadDuplicateMatches> FindDuplicatesAsync(
+            DownloadDuplicateQuery duplicateQuery,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var active = Current != null
+                && Current.Phase != DownloadPhase.Completed
+                && duplicateQuery.Matches(Current)
+                    ? Current
+                    : null;
+            var completed = Current?.Phase == DownloadPhase.Completed
+                && duplicateQuery.Matches(Current)
+                    ? Current
+                    : null;
+            return Task.FromResult(new DownloadDuplicateMatches(active, completed));
+        }
 
         public Task<IReadOnlyList<QuarantinedDownloadRecord>> GetQuarantinedRecordsAsync(
             CancellationToken cancellationToken) =>

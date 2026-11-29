@@ -35,8 +35,58 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DownKyi.Desktop.Tests;
 
-public sealed class UiSmokeTests
+public sealed partial class UiSmokeTests
 {
+    [AvaloniaFact]
+    public Task TwoButtonRequestOpensTheProductAlertDialog()
+    {
+        return AvaloniaTestDispatcher.RunAsync(async () =>
+        {
+            DesktopTestResources.EnsureProductThemeResources();
+            var dialogs = new AlertDialogService();
+            var result = await dialogs.ShowAsync(new AppDialogRequest(AppDialog.Alert,
+                new Dictionary<string, object?>
+                {
+                    ["image"] = DownKyi.Images.SystemIcon.Instance().Info,
+                    ["title"] = "fixture confirmation",
+                    ["message"] = "fixture message",
+                    ["button_number"] = 2
+                }), TestContext.Current.CancellationToken).ConfigureAwait(true);
+
+            Assert.Equal(AppDialogOutcome.Accepted, result.Outcome);
+            Assert.Equal(1, dialogs.OpenCount);
+        });
+    }
+
+    private sealed class AlertDialogService : IAppDialogService
+    {
+        public int OpenCount { get; private set; }
+
+        public Task<AppDialogResult> ShowAsync(AppDialogRequest request, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var model = new DownKyi.ViewModels.Dialogs.ViewAlertDialogViewModel();
+            model.OnDialogOpened(request);
+            var view = new DownKyi.Views.Dialogs.ViewAlertDialog { DataContext = model };
+            var window = new Window { Width = 540, Height = 360, Content = view };
+            try
+            {
+                window.Show();
+                view.Measure(new Size(540, 360));
+                Assert.True(model.TwoButton);
+                Assert.NotNull(model.Image);
+                Assert.Contains("fixture message", model.Message, StringComparison.Ordinal);
+                OpenCount++;
+            }
+            finally
+            {
+                window.Close();
+            }
+
+            return Task.FromResult(new AppDialogResult(AppDialogOutcome.Accepted, new Dictionary<string, object?>()));
+        }
+    }
+
     [AvaloniaFact]
     public void AvaloniaFactRunsOnOwnedDispatcher()
     {
@@ -139,7 +189,7 @@ public sealed class UiSmokeTests
     }
 
     [AvaloniaFact]
-    public async Task FavoritesDownloadCommandsAreMutuallyExclusiveAndCancelable()
+    public async Task FavoritesDownloadCommandsAllowNewPagesWithoutCancelingEarlierBatches()
     {
         await AvaloniaTestDispatcher.RunAsync(async () =>
         {
@@ -148,24 +198,31 @@ public sealed class UiSmokeTests
             var settings = new SettingsStore(Path.Combine(directory, "settings.json"));
             try
             {
+                ViewMyFavoritesViewModel? favorites = null;
                 using var navigation = new AvaloniaNavigationService(
-                    _ => new NavigationProbe(AppRoute.MyFavorites),
+                    route => route == AppRoute.MyFavorites
+                        ? favorites!
+                        : throw new InvalidOperationException($"Unexpected route {route}."),
                     static action => action());
                 var downloadCoordinator = new ContentDownloadCoordinatorStub
                 {
                     WaitForCancellation = true
                 };
-                using var favorites = new ViewMyFavoritesViewModel(
+                var favoritesCoordinator = new FavoritesCoordinatorStub(navigation, settings);
+                using var favoritesLifetime = new ViewMyFavoritesViewModel(
                     new DesktopInteractionContextStub(navigation),
                     downloadCoordinator,
-                    new FavoritesCoordinatorStub(navigation, settings),
+                    favoritesCoordinator,
                     NullLogger<ViewMyFavoritesViewModel>.Instance);
-                var view = new ViewMyFavorites { DataContext = favorites };
+                favorites = favoritesLifetime;
+                navigation.Navigate(new AppNavigationRequest(AppRoute.MyFavorites, AppRoute.Index, 42L));
+                var view = new ViewMyFavorites { DataContext = favoritesLifetime };
                 var window = new Window { Content = view };
                 var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                favorites.AddAllToDownloadCommand.CanExecuteChanged += (_, _) =>
+                favoritesLifetime.AddAllToDownloadCommand.CanExecuteChanged += (_, _) =>
                 {
-                    if (favorites.AddAllToDownloadCommand.CanExecute(null))
+                    if (downloadCoordinator.LastCancellationToken.IsCancellationRequested &&
+                        favoritesLifetime.AddAllToDownloadCommand.CanExecute(null))
                     {
                         completion.TrySetResult();
                     }
@@ -174,37 +231,124 @@ public sealed class UiSmokeTests
                 try
                 {
                     window.Show();
-                    var status = Assert.IsType<DownKyi.CustomControl.DownloadPreparationStatus>(
-                        view.FindControl<DownKyi.CustomControl.DownloadPreparationStatus>("DownloadPreparationStatus"));
-                    Assert.False(status.IsActive);
+                    var pager = Assert.IsType<DownKyi.CustomControl.CustomPager>(
+                        view.FindControl<DownKyi.CustomControl.CustomPager>("DownloadPager"));
+                    Assert.True(pager.IsVisible);
 
-                    favorites.AddAllToDownloadCommand.Execute(null);
+                    favoritesLifetime.AddAllToDownloadCommand.Execute(null);
                     await downloadCoordinator.Requested.Task
                         .WaitAsync(TestContext.Current.CancellationToken)
                         .ConfigureAwait(true);
 
-                    Assert.True(favorites.DownloadCommandGate.IsExecuting);
-                    Assert.True(status.IsActive);
-                    Assert.False(favorites.AddAllToDownloadCommand.CanExecute(null));
-                    Assert.False(favorites.AddToDownloadCommand.CanExecute(null));
-
-                    favorites.AddToDownloadCommand.Execute(null);
+                    Assert.True(favoritesLifetime.DownloadCommandGate.IsExecuting);
+                    Assert.True(pager.IsVisible);
+                    Assert.False(favoritesLifetime.AddAllToDownloadCommand.CanExecute(null));
+                    Assert.False(favoritesLifetime.AddToDownloadCommand.CanExecute(null));
+                    var firstCancellationToken = downloadCoordinator.LastCancellationToken;
+                    favoritesLifetime.AddAllToDownloadCommand.Execute(null);
                     Assert.Equal(1, downloadCoordinator.RequestCount);
 
-                    favorites.CancelDownloadPreparationCommand.Execute(null);
+                    favoritesLifetime.Pager.NextCommand.Execute(null);
+                    Assert.Equal(2, favoritesLifetime.Pager.Current);
+                    Assert.Equal(2, favoritesCoordinator.LastPage);
+                    Assert.True(favoritesLifetime.AddAllToDownloadCommand.CanExecute(null));
+                    Assert.True(favoritesLifetime.AddToDownloadCommand.CanExecute(null));
+                    Assert.False(firstCancellationToken.IsCancellationRequested);
+
+                    favoritesLifetime.AddAllToDownloadCommand.Execute(null);
+                    Assert.Equal(2, downloadCoordinator.RequestCount);
+                    Assert.False(firstCancellationToken.IsCancellationRequested);
+                    Assert.False(downloadCoordinator.LastCancellationToken.IsCancellationRequested);
+                    Assert.Equal("BV1fixture1", Assert.Single(downloadCoordinator.RequestedItems[0]).Source);
+                    Assert.Equal("BV1fixture2", Assert.Single(downloadCoordinator.RequestedItems[1]).Source);
+
+                    favoritesLifetime.Pager.Current = 1;
+                    Assert.False(favoritesLifetime.AddAllToDownloadCommand.CanExecute(null));
+                    favoritesLifetime.Pager.Current = 2;
+                    Assert.False(favoritesLifetime.AddAllToDownloadCommand.CanExecute(null));
+
+                    favoritesLifetime.CancelDownloadPreparationCommand.Execute(null);
                     await completion.Task
                         .WaitAsync(TestContext.Current.CancellationToken)
                         .ConfigureAwait(true);
 
-                    Assert.False(favorites.DownloadCommandGate.IsExecuting);
-                    Assert.False(status.IsActive);
-                    Assert.True(favorites.AddAllToDownloadCommand.CanExecute(null));
-                    Assert.True(favorites.AddToDownloadCommand.CanExecute(null));
+                    Assert.False(favoritesLifetime.DownloadCommandGate.IsExecuting);
+                    Assert.True(pager.IsVisible);
+                    Assert.True(favoritesLifetime.AddAllToDownloadCommand.CanExecute(null));
+                    Assert.True(favoritesLifetime.AddToDownloadCommand.CanExecute(null));
+                    Assert.True(firstCancellationToken.IsCancellationRequested);
                 }
                 finally
                 {
                     window.Close();
                 }
+            }
+            finally
+            {
+                await settings.DisposeAsync().ConfigureAwait(true);
+            }
+
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }).ConfigureAwait(true);
+    }
+
+    [AvaloniaFact]
+    public async Task FavoritesDownloadPreparationSurvivesNavigationToDownloadManager()
+    {
+        await AvaloniaTestDispatcher.RunAsync(async () =>
+        {
+            DesktopTestResources.EnsureProductThemeResources();
+            var directory = Path.Combine(Path.GetTempPath(), $"downkyi-favorites-download-navigation-{Guid.NewGuid():N}");
+            var settings = new SettingsStore(Path.Combine(directory, "settings.json"));
+            try
+            {
+                ViewMyFavoritesViewModel? favorites = null;
+                using var navigation = new AvaloniaNavigationService(
+                    route => route switch
+                    {
+                        AppRoute.MyFavorites => favorites!,
+                        AppRoute.DownloadManager => new NavigationProbe(route),
+                        _ => throw new InvalidOperationException($"Unexpected route {route}.")
+                    },
+                    static action => action());
+                var downloadCoordinator = new ContentDownloadCoordinatorStub
+                {
+                    WaitForCancellation = true
+                };
+                favorites = new ViewMyFavoritesViewModel(
+                    new DesktopInteractionContextStub(navigation),
+                    downloadCoordinator,
+                    new FavoritesCoordinatorStub(navigation, settings),
+                    NullLogger<ViewMyFavoritesViewModel>.Instance);
+                var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                favorites.AddAllToDownloadCommand.CanExecuteChanged += (_, _) =>
+                {
+                    if (downloadCoordinator.LastCancellationToken.IsCancellationRequested &&
+                        favorites.AddAllToDownloadCommand.CanExecute(null))
+                    {
+                        completion.TrySetResult();
+                    }
+                };
+
+                navigation.Navigate(new AppNavigationRequest(AppRoute.MyFavorites, AppRoute.Index, 42L));
+                favorites.AddAllToDownloadCommand.Execute(null);
+                await downloadCoordinator.Requested.Task
+                    .WaitAsync(TestContext.Current.CancellationToken)
+                    .ConfigureAwait(true);
+
+                favorites.DownloadManagerCommand.Execute(null);
+
+                Assert.False(downloadCoordinator.LastCancellationToken.IsCancellationRequested);
+                Assert.True(favorites.DownloadCommandGate.IsExecuting);
+
+                favorites.CancelDownloadPreparationCommand.Execute(null);
+                await completion.Task
+                    .WaitAsync(TestContext.Current.CancellationToken)
+                    .ConfigureAwait(true);
+                Assert.False(favorites.DownloadCommandGate.IsExecuting);
             }
             finally
             {
@@ -814,6 +958,12 @@ public sealed class UiSmokeTests
 
     private sealed class PublicationPageCoordinatorStub(IAppNavigationService navigation) : IUserSpacePageCoordinator
     {
+        public Func<long, string?, CancellationToken, Task<DynamicVideoPageSnapshot>>? DynamicHandler { get; set; }
+        public Task<DynamicVideoPageSnapshot> LoadDynamicVideoPageAsync(
+            long mid, string? offset, CancellationToken cancellationToken) =>
+            DynamicHandler?.Invoke(mid, offset, cancellationToken)
+            ?? Task.FromResult(new DynamicVideoPageSnapshot([], false, string.Empty));
+
         private readonly Dictionary<(string Keyword, int Page), PublicationMedia> _medias = [];
 
         public string? LastKeyword { get; private set; }
@@ -911,6 +1061,10 @@ public sealed class UiSmokeTests
 
         public int RequestCount { get; private set; }
 
+        public CancellationToken LastCancellationToken { get; private set; }
+
+        public List<IReadOnlyList<ContentDownloadItem>> RequestedItems { get; } = [];
+
         public TaskCompletionSource Requested { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -921,6 +1075,8 @@ public sealed class UiSmokeTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             RequestCount++;
+            RequestedItems.Add(items);
+            LastCancellationToken = cancellationToken;
             Requested.TrySetResult();
             if (WaitForCancellation)
             {

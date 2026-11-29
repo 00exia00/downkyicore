@@ -78,20 +78,8 @@
                     FontSize="12"
                     Foreground="{DynamicResource BrushTextDark}"
                     Text="{DynamicResource VideoParseType}" />
-                <ComboBox
-                    Name="NameVideoParseTypeList"
-                    Width="200"
-                    VerticalContentAlignment="Center"
-                    DisplayMemberBinding="{Binding Name}"
-                    ItemsSource="{Binding VideoParseTypeList}"
-                    SelectedItem="{Binding SelectedVideoParseType}">
-                    <Interaction.Behaviors>
-                        <EventTriggerBehavior EventName="SelectionChanged">
-                            <InvokeCommandAction Command="{Binding VideoParseTypeCommand}"
-                                                 CommandParameter="{Binding ElementName=NameVideoParseTypeList,Path=SelectedValue}" />
-                        </EventTriggerBehavior>
-                    </Interaction.Behaviors>
-                </ComboBox>
+                <TextBlock VerticalAlignment="Center" Margin="8,0,0,0"
+                           Text="网页优先，自动补全可用音视频" />
             </StackPanel>
             <CheckBox
                 Margin="0,20,0,0"

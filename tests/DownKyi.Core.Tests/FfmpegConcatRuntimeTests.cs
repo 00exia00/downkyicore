@@ -49,6 +49,35 @@ public sealed class FfmpegConcatRuntimeTests : IDisposable
     }
 
     [Fact]
+    public async Task LongDestinationNameUsesShortTemporaryOutputName()
+    {
+        var segment = CreateSegment("long-destination.flv");
+        var runner = new RecordingConcatRunner();
+        var runtime = new FfmpegConcatRuntime(
+            runner,
+            new StubMediaValidator(isValid: true),
+            new AsyncConcurrencyGate(() => 1),
+            NullLogger<FfmpegConcatRuntime>.Instance);
+        var output = Path.Combine(_testDirectory, $"{new string('x', 218)}.mp4");
+
+        var result = await runtime.ConcatAsync(
+            [new FfmpegConcatSegment(1, segment, TimeSpan.FromSeconds(5))],
+            output,
+            hardwareEncoder: null,
+            allowStreamCopy: false,
+            overwriteDestination: false,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded);
+        Assert.True(File.Exists(output));
+        var temporaryOutput = Assert.Single(
+            runner.Commands,
+            command => command.Operation.StartsWith("concat-", StringComparison.Ordinal)).Arguments[^1];
+        Assert.StartsWith(".downkyi-", Path.GetFileName(temporaryOutput), StringComparison.Ordinal);
+        Assert.InRange(Path.GetFileName(temporaryOutput).Length, 1, 255);
+    }
+
+    [Fact]
     public async Task ConcatDeletesRejectedOutputAndReturnsFailure()
     {
         var segment = CreateSegment("bad.flv");

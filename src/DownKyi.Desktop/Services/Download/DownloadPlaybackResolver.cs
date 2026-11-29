@@ -6,6 +6,7 @@ using DownKyi.Core.BiliApi.BiliUtils;
 using DownKyi.Core.BiliApi.Sign;
 using DownKyi.Core.BiliApi.VideoStream;
 using DownKyi.Core.BiliApi.VideoStream.Models;
+using DownKyi.Services.Video;
 
 namespace DownKyi.Services.Download;
 
@@ -31,38 +32,43 @@ internal sealed class DownloadPlaybackResolver
     {
         ArgumentNullException.ThrowIfNull(context);
         var downloading = context.Downloading;
-        return downloading.Downloading.PlayStreamType switch
+        var requirements = new PlaybackRequirements(
+            downloading.DownloadBase.Resolution.Id > 0
+                ? downloading.DownloadBase.Resolution.Id
+                : VideoPagePlaybackMapper.GetPreferredVideoQuality(context.Settings),
+            context.NeedsAudio,
+            context.NeedsVideo,
+            PlaybackQualityCatalog.GetCodecIds().FirstOrDefault(codec =>
+                codec.Name == downloading.DownloadBase.VideoCodecName)?.Id ?? 0,
+            downloading.DownloadBase.AudioCodec.Id);
+        var streamType = downloading.Downloading.PlayStreamType == PlayStreamType.Bangumi
+                         && downloading.DownloadBase.EpisodeId <= 0
+            ? PlayStreamType.Video
+            : downloading.Downloading.PlayStreamType;
+        return streamType switch
         {
             PlayStreamType.Video => WbiRequestExecutor.ExecuteAsync(
                 _wbiKeyProvider,
-                (keys, unixTimeSeconds) => context.Settings.Video.VideoParseType switch
-                {
-                    0 => _client.GetVideoPlayUrlAsync(
-                        keys,
-                        unixTimeSeconds,
-                        downloading.DownloadBase.Avid,
-                        downloading.DownloadBase.Bvid,
-                        downloading.DownloadBase.Cid,
-                        cancellationToken: cancellationToken),
-                    1 => _client.GetVideoPlayUrlWebPageAsync(
-                        keys,
-                        unixTimeSeconds,
-                        downloading.DownloadBase.Avid,
-                        downloading.DownloadBase.Bvid,
-                        downloading.DownloadBase.Cid,
-                        downloading.DownloadBase.Page,
-                        cancellationToken),
-                    _ => throw new ArgumentException(
-                        "Invalid video parse type. Valid values are: 0 (WebAPI) or 1 (WebPage).")
-                },
+                (keys, unixTimeSeconds) => _client.GetVideoPlayUrlWithFallbackAsync(
+                    keys,
+                    unixTimeSeconds,
+                    downloading.DownloadBase.Avid,
+                    downloading.DownloadBase.Bvid,
+                    downloading.DownloadBase.Cid,
+                    downloading.DownloadBase.Page,
+                    requirements,
+                    preferWebPage: true,
+                    cancellationToken),
                 _timeProvider,
                 cancellationToken),
-            PlayStreamType.Bangumi => _client.GetBangumiPlayUrlAsync(
+            PlayStreamType.Bangumi => _client.GetBangumiPlayUrlWithFallbackAsync(
                 downloading.DownloadBase.Avid,
                 downloading.DownloadBase.Bvid,
                 downloading.DownloadBase.Cid,
                 downloading.DownloadBase.EpisodeId,
-                cancellationToken: cancellationToken),
+                requirements,
+                preferWebPage: true,
+                cancellationToken),
             PlayStreamType.Cheese => _client.GetCheesePlayUrlAsync(
                 downloading.DownloadBase.Avid,
                 downloading.DownloadBase.Bvid,

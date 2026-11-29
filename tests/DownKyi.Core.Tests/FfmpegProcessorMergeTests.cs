@@ -169,6 +169,34 @@ public sealed class FfmpegProcessorMergeTests : IDisposable
     }
 
     [Fact]
+    public async Task LongDestinationNameUsesShortTemporaryOutputName()
+    {
+        var audio = CreateInput("long-destination-audio.m4s");
+        var video = CreateInput("long-destination-video.m4s");
+        var destination = Path.Combine(_directory, $"{new string('x', 218)}.mp4");
+        var runner = new SuccessfulMergeRunner();
+        var processor = new FfmpegProcessor(
+            _settings,
+            NullLoggerFactory.Instance,
+            runner);
+
+        var result = await processor.MergeMediaAsync(
+            _settings.Current.Video,
+            audio,
+            video,
+            destination,
+            overwriteDestination: false,
+            TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded);
+        Assert.True(File.Exists(destination));
+        Assert.Equal(destination, result.OutputPath);
+        Assert.NotNull(runner.OutputPath);
+        Assert.StartsWith(".downkyi-", Path.GetFileName(runner.OutputPath), StringComparison.Ordinal);
+        Assert.InRange(Path.GetFileName(runner.OutputPath).Length, 1, 255);
+    }
+
+    [Fact]
     public async Task MergeDiagnosticsShareConfiguredFfmpegConcurrencyBudget()
     {
         _settings.Update(settings => settings with
@@ -348,6 +376,8 @@ public sealed class FfmpegProcessorMergeTests : IDisposable
     {
         public int CallCount { get; private set; }
 
+        public string? OutputPath { get; private set; }
+
         public async Task<FfmpegProcessResult> RunAsync(
             FfmpegCommand command,
             TimeSpan timeout,
@@ -356,8 +386,9 @@ public sealed class FfmpegProcessorMergeTests : IDisposable
             cancellationToken.ThrowIfCancellationRequested();
             CallCount++;
             Assert.Equal("merge-media", command.Operation);
+            OutputPath = command.Arguments[^1];
             await File.WriteAllBytesAsync(
-                command.Arguments[^1],
+                OutputPath,
                 [1, 2, 3],
                 cancellationToken).ConfigureAwait(false);
             return new FfmpegProcessResult(true, 0, string.Empty, string.Empty, false);

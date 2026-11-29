@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using DownKyi.Application.Bilibili;
@@ -19,7 +20,8 @@ namespace DownKyi.Services.Download;
 /// <summary>
 /// Owns one add-to-download session from media selection through queue admission.
 /// </summary>
-internal sealed class AddToDownloadService : IAddToDownloadSession
+/// Draft ownership is centralized in DownloadTaskDraftFactory.Create.
+internal sealed partial class AddToDownloadService : IAddToDownloadSession
 {
     private readonly DownloadTaskAdmissionService _admission;
     private readonly DownloadDuplicatePolicy _duplicatePolicy;
@@ -64,7 +66,10 @@ internal sealed class AddToDownloadService : IAddToDownloadSession
                     client);
                 break;
             case PlayStreamType.Bangumi:
-                _videoInfoService = new BangumiInfoService(settingsStore, client);
+                _videoInfoService = new BangumiInfoService(
+                    settingsStore,
+                    client,
+                    new VideoInfoService(settingsStore, tagProvider, wbiKeyProvider, client));
                 break;
             case PlayStreamType.Cheese:
                 _videoInfoService = new CheeseInfoService(settingsStore, client);
@@ -74,7 +79,9 @@ internal sealed class AddToDownloadService : IAddToDownloadSession
 
     public void SetVideoInfoService(IInfoService videoInfoService)
     {
-        _videoInfoService = videoInfoService;
+        _videoInfoService = videoInfoService ?? throw new ArgumentNullException(nameof(videoInfoService));
+        _videoInfoView = null;
+        _videoSections = null;
     }
 
     public void GetVideo(VideoInfoView videoInfoView, IList<VideoSection> videoSections)
@@ -113,31 +120,6 @@ internal sealed class AddToDownloadService : IAddToDownloadSession
             foreach (var item in section.VideoPages)
             {
                 item.IsSelected = true;
-            }
-        }
-    }
-
-    public async Task ParseVideoAsync(
-        IInfoService videoInfoService,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(videoInfoService);
-
-        if (_videoSections == null)
-        {
-            return;
-        }
-
-        var settings = _settingsStore.Current;
-        foreach (var section in _videoSections)
-        {
-            foreach (var page in section.VideoPages)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var playUrl = await videoInfoService
-                    .GetVideoStreamAsync(page, cancellationToken)
-                    .ConfigureAwait(false);
-                VideoPagePlaybackMapper.ApplyPlayUrl(playUrl, page, settings);
             }
         }
     }
@@ -204,72 +186,72 @@ internal sealed class AddToDownloadService : IAddToDownloadSession
             return -1;
         }
 
-        var settings = _settingsStore.Current;
-        var addedCount = 0;
-        foreach (var section in _videoSections)
+        var prepared = await PrepareSelectionAsync(SnapshotSelection(isAll), directory, cancellationToken)
+            .ConfigureAwait(true);
+        return await AdmitPreparedAsync(prepared, cancellationToken).ConfigureAwait(true);
+    }
+
+    public async Task<int> AddBatchAsync(
+        IReadOnlyList<IInfoService> videoInfoServices,
+        string directory,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(videoInfoServices);
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        var selected = new List<SelectedDownloadPage>();
+        foreach (var service in videoInfoServices)
         {
-            foreach (var page in section.VideoPages)
+            cancellationToken.ThrowIfCancellationRequested();
+            try
             {
-                if ((!isAll && !page.IsSelected) || page.PlayUrl == null)
-                {
-                    continue;
-                }
+                SetVideoInfoService(service);
+                GetVideo();
+                selected.AddRange(SnapshotSelection(isAll: true));
+            }
+            catch (Exception exception) when (DownloadPlaybackPreparation.IsUnavailableItem(exception))
+            {
+                _logger.LogWarningMessage($"Download item could not be prepared; error={exception.GetType().Name}.");
+            }
+        }
 
-                var retry = 0;
-                while (page.VideoQuality == null && retry < 5)
-                {
-                    var playUrl = await _videoInfoService
-                        .GetVideoStreamAsync(page, cancellationToken)
-                        .ConfigureAwait(false);
-                    VideoPagePlaybackMapper.ApplyPlayUrl(playUrl, page, settings);
-                    retry++;
-                }
+        var prepared = await PrepareSelectionAsync(selected, directory, cancellationToken).ConfigureAwait(true);
+        return await AdmitPreparedAsync(prepared, cancellationToken).ConfigureAwait(true);
+    }
 
-                if (page.VideoQuality == null)
+    private async Task<int> AdmitPreparedAsync(
+        IReadOnlyList<PreparedDownloadPage> prepared,
+        CancellationToken cancellationToken)
+    {
+        var addedCount = 0;
+        foreach (var page in prepared)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                if (await _admission.AdmitAsync(
+                        page.Item,
+                        page.AutoAddNumberSuffix,
+                        cancellationToken).ConfigureAwait(true))
                 {
-                    continue;
+                    addedCount++;
                 }
-
-                var videoQuality = page.VideoQuality;
-                if (await _duplicatePolicy
-                    .ShouldSkipAsync(
-                        page,
-                        videoQuality,
-                        settings.Basic.RepeatDownloadStrategy,
-                        cancellationToken)
-                    .ConfigureAwait(true))
+                else
                 {
-                    continue;
+                    _duplicatePolicy.NotifyActiveDuplicate(page.Item.DownloadBase.Name);
                 }
-
-                var downloadingItem = DownloadTaskDraftFactory.Create(
-                    directory,
-                    _videoInfoView,
-                    section,
-                    _videoSections.Count,
-                    page,
-                    videoQuality,
-                    settings,
-                    _downloadContent);
-                if (settings.Video.Content.GenerateMovieMetadata && _downloadContent.Video)
-                {
-                    downloadingItem.Metadata = await _metadataBuilder
-                        .BuildAsync(_videoInfoView, page, cancellationToken)
-                        .ConfigureAwait(true);
-                }
-
-                await _admission
-                    .AdmitAsync(
-                        downloadingItem,
-                        settings.Basic.RepeatFileAutoAddNumberSuffix,
-                        cancellationToken)
-                    .ConfigureAwait(true);
-                addedCount++;
+            }
+            catch (IOException exception)
+            {
+                _logger.LogWarningMessage($"Download output could not be admitted; error={exception.GetType().Name}.");
+                _duplicatePolicy.NotifyOutputConflict(page.Item.DownloadBase.Name);
             }
         }
 
         return addedCount;
     }
+
+    private bool HasRequestedContent() => _downloadContent.Audio || _downloadContent.Video
+        || _downloadContent.Danmaku || _downloadContent.Subtitle || _downloadContent.Cover;
 
     private static bool GetBoolean(IReadOnlyDictionary<string, object?> parameters, string key)
     {

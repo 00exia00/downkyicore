@@ -28,6 +28,7 @@ public class SpacePublicationListVideo : BaseModel
     [JsonProperty("created")] public long Created { get; set; }
 
     [JsonProperty("length")] public string Length { get; set; } = string.Empty;
+    [JsonProperty("season_id")] public long SeasonId { get; set; }
 
     //[JsonProperty("video_review")]
     //public int VideoReview { get; set; }

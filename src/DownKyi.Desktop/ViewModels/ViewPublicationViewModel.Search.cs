@@ -28,10 +28,11 @@ internal partial class ViewPublicationViewModel
         set => SetProperty(ref _inputSearchText, value);
     }
 
-    public RelayCommand SearchCommand => _searchCommand ??= new RelayCommand(ExecuteSearch, () => IsEnabled);
+    public RelayCommand SearchCommand => _searchCommand ??= new RelayCommand(ExecuteSearch, () => IsEnabled && !IsDynamicMode);
 
     private void ExecuteSearch()
     {
+        if (IsDynamicMode) return;
         var query = InputSearchText.Trim();
         _activeSearchText = query;
         ConfigurePager(1, string.IsNullOrEmpty(query) ? GetSelectedTabPageCount() : 1);
@@ -39,6 +40,7 @@ internal partial class ViewPublicationViewModel
 
     private void SelectPublicationType(TabHeader tabHeader)
     {
+        if (IsDynamicMode) return;
         InputSearchText = string.Empty;
         _activeSearchText = string.Empty;
         ConfigurePager(1, GetPageCount(tabHeader));
@@ -67,7 +69,7 @@ internal partial class ViewPublicationViewModel
 
     private async Task UpdatePublicationAsync(int current)
     {
-        if (SelectTabId < 0 || SelectTabId >= TabHeaders.Count)
+        if (IsDynamicMode || SelectTabId < 0 || SelectTabId >= TabHeaders.Count)
         {
             return;
         }
@@ -117,8 +119,11 @@ internal partial class ViewPublicationViewModel
         }
         finally
         {
-            IsEnabled = true;
-            SearchCommand.NotifyCanExecuteChanged();
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                IsEnabled = true;
+                SearchCommand.NotifyCanExecuteChanged();
+            }
         }
     }
 
@@ -143,6 +148,12 @@ internal partial class ViewPublicationViewModel
         ArgumentNullException.ThrowIfNull(navigationContext);
         base.OnNavigatedTo(navigationContext);
 
+        if (navigationContext.Parameter is DynamicVideoNavigationPayload dynamicPayload)
+        {
+            NavigateToDynamics(dynamicPayload);
+            return;
+        }
+
         if (navigationContext.Parameter is not PublicationNavigationPayload payload)
         {
             NoDataVisibility = true;
@@ -160,6 +171,9 @@ internal partial class ViewPublicationViewModel
             return;
         }
 
+        CancelLoadOperations();
+        SetDynamicMode(false);
+        _dynamicMid = -1;
         InitView();
         _loadedPayload = payload;
         _mid = payload.Mid;

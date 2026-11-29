@@ -15,12 +15,13 @@ internal interface IAddToDownloadSession
 
     void GetVideo();
 
-    Task ParseVideoAsync(
-        IInfoService videoInfoService,
-        CancellationToken cancellationToken = default);
-
     Task<int> AddToDownload(
         string? directory,
         bool isAll = false,
+        CancellationToken cancellationToken = default);
+
+    Task<int> AddBatchAsync(
+        IReadOnlyList<IInfoService> videoInfoServices,
+        string directory,
         CancellationToken cancellationToken = default);
 }

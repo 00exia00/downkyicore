@@ -178,6 +178,12 @@ internal static class SqliteProgressScenario
         public Task<OperationResult> AddAsync(DownloadTask task, CancellationToken cancellationToken) =>
             _inner.AddAsync(task, cancellationToken);
 
+        public Task<OperationResult> AddIfNoActiveDuplicateAsync(
+            DownloadTask task,
+            DownloadDuplicateQuery duplicateQuery,
+            CancellationToken cancellationToken) =>
+            _inner.AddIfNoActiveDuplicateAsync(task, duplicateQuery, cancellationToken);
+
         public Task<OperationResult> UpdateAsync(
             DownloadTask task,
             long expectedVersion,
@@ -200,6 +206,11 @@ internal static class SqliteProgressScenario
 
         public Task<IReadOnlyList<DownloadTask>> GetUnfinishedAsync(CancellationToken cancellationToken) =>
             _inner.GetUnfinishedAsync(cancellationToken);
+
+        public Task<DownloadDuplicateMatches> FindDuplicatesAsync(
+            DownloadDuplicateQuery duplicateQuery,
+            CancellationToken cancellationToken) =>
+            _inner.FindDuplicatesAsync(duplicateQuery, cancellationToken);
 
         public Task<bool> IsOutputPathReservedAsync(
             string basePath,

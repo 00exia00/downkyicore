@@ -18,6 +18,8 @@ namespace DownKyi.Services.Download;
 internal sealed class Aria2RuntimeLifecycle : IDisposable
 {
     internal const string SecureRedirectFeature = "downkyi-secure-redirect-v2";
+    private static readonly TimeSpan ShutdownStateTimeout = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan ForceShutdownTimeout = TimeSpan.FromSeconds(2);
 
     private readonly AriaClient _ariaClient;
     private readonly AriaServer _ariaServer;
@@ -178,9 +180,13 @@ internal sealed class Aria2RuntimeLifecycle : IDisposable
     {
         try
         {
-            await _ariaClient.PauseAllAsync()
-                .WaitAsync(TimeSpan.FromSeconds(2), cancellationToken)
+            var pause = await _ariaClient.ForcePauseAllAsync()
+                .WaitAsync(ShutdownStateTimeout, cancellationToken)
                 .ConfigureAwait(true);
+            if (pause is not { Result: "OK" })
+            {
+                _logger.LogWarningMessage("Aria downloads could not be paused before shutdown.");
+            }
         }
         catch (Exception exception) when (exception is TimeoutException
             or HttpRequestException
@@ -188,16 +194,33 @@ internal sealed class Aria2RuntimeLifecycle : IDisposable
             or InvalidOperationException
             or Newtonsoft.Json.JsonException)
         {
-            _logger.LogErrorMessage("Aria server shutdown failed.", exception);
+            _logger.LogWarningMessage("Aria downloads could not be paused before shutdown.", exception);
         }
 
-        if (!await _ariaServer.CloseServerAsync(
-                _ariaClient,
-                TimeSpan.FromSeconds(3)).ConfigureAwait(true))
+        try
         {
-            await _ariaServer.ForceCloseServerAsync(
+            var save = await _ariaClient.SaveSessionAsync()
+                .WaitAsync(ShutdownStateTimeout, cancellationToken)
+                .ConfigureAwait(true);
+            if (save is not { Result: "OK" })
+            {
+                _logger.LogWarningMessage("Aria session could not be saved before shutdown.");
+            }
+        }
+        catch (Exception exception) when (exception is TimeoutException
+            or HttpRequestException
+            or IOException
+            or InvalidOperationException
+            or Newtonsoft.Json.JsonException)
+        {
+            _logger.LogWarningMessage("Aria session could not be saved before shutdown.", exception);
+        }
+
+        if (!await _ariaServer.ForceCloseServerAsync(
                 _ariaClient,
-                TimeSpan.FromSeconds(2)).ConfigureAwait(true);
+                ForceShutdownTimeout).ConfigureAwait(true))
+        {
+            _logger.LogWarningMessage("Aria server could not be stopped cleanly during shutdown.");
         }
     }
 

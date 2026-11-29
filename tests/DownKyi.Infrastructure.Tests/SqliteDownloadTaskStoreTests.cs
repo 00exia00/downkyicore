@@ -24,7 +24,18 @@ public sealed class SqliteDownloadTaskStoreTests : IDisposable
         using var connection = await OpenReadOnlyConnectionAsync().ConfigureAwait(true);
         using var version = connection.CreateCommand();
         version.CommandText = "PRAGMA user_version";
-        Assert.Equal(3L, await version.ExecuteScalarAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(4L, await version.ExecuteScalarAsync(TestContext.Current.CancellationToken));
+        using var indexes = connection.CreateCommand();
+        indexes.CommandText = """
+            SELECT COUNT(*)
+            FROM sqlite_master
+            WHERE type = 'index' AND name IN (
+                'ix_download_base_cid',
+                'ix_download_base_episode_id',
+                'ix_download_base_bvid_nocase',
+                'ix_download_base_avid')
+            """;
+        Assert.Equal(4L, await indexes.ExecuteScalarAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -46,6 +57,41 @@ public sealed class SqliteDownloadTaskStoreTests : IDisposable
         Assert.Single(Directory.GetFiles(
             Path.Combine(_directory, "Backup"),
             "download.db.schema-v0-*.bak"));
+    }
+
+    [Fact]
+    public async Task VersionThreeDatabaseAddsDuplicateIndexesWithoutChangingTasks()
+    {
+        using (var initial = CreateStore())
+        {
+            Assert.True((await initial.AddAsync(
+                CreatePausedTask("schema-three-task"),
+                TestContext.Current.CancellationToken)).IsSuccess);
+        }
+
+        using (var connection = await OpenConnectionAsync(readOnly: false).ConfigureAwait(true))
+        using (var downgrade = connection.CreateCommand())
+        {
+            downgrade.CommandText = """
+                DROP INDEX ix_download_base_cid;
+                DROP INDEX ix_download_base_episode_id;
+                DROP INDEX ix_download_base_bvid_nocase;
+                DROP INDEX ix_download_base_avid;
+                PRAGMA user_version = 3;
+                """;
+            await downgrade.ExecuteNonQueryAsync(TestContext.Current.CancellationToken)
+                .ConfigureAwait(true);
+        }
+
+        using var migrated = CreateStore();
+        var restored = Assert.Single(
+            await migrated.GetUnfinishedAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal("schema-three-task", restored.Id.Value);
+        Assert.Equal(4, await ReadSchemaVersionAsync());
+        Assert.Single(Directory.GetFiles(
+            Path.Combine(_directory, "Backup"),
+            "download.db.schema-v3-*.bak"));
     }
 
     [Fact]
@@ -129,7 +175,7 @@ public sealed class SqliteDownloadTaskStoreTests : IDisposable
             await reopened.InitializeAsync(TestContext.Current.CancellationToken);
         }
 
-        Assert.Equal(3, await ReadSchemaVersionAsync());
+        Assert.Equal(4, await ReadSchemaVersionAsync());
         Assert.Equal(0, await CountDownloadingRecordAsync("orphaned-download"));
     }
 
@@ -142,7 +188,7 @@ public sealed class SqliteDownloadTaskStoreTests : IDisposable
 
         await store.InitializeAsync(TestContext.Current.CancellationToken);
 
-        Assert.Equal(3, await ReadSchemaVersionAsync());
+        Assert.Equal(4, await ReadSchemaVersionAsync());
         Assert.Equal(1, await CountDownloadBaseRecordAsync("legacy-resume"));
         Assert.Equal(1, await CountDownloadingRecordAsync("legacy-resume"));
         Assert.Equal(0, await CountDownloadingRecordAsync("orphaned-download"));
@@ -365,6 +411,100 @@ public sealed class SqliteDownloadTaskStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task DuplicateLookupFindsCompletedRecordBeyondFirstHistoryPage()
+    {
+        using var store = CreateStore();
+        const long targetCid = 900_001;
+        Assert.True((await store.AddAsync(
+            CreateCompletedTask("old-target", 1, targetCid),
+            TestContext.Current.CancellationToken)).IsSuccess);
+        for (var index = 0; index < 251; index++)
+        {
+            Assert.True((await store.AddAsync(
+                CreateCompletedTask($"newer-{index}", index + 2, 910_000 + index),
+                TestContext.Current.CancellationToken)).IsSuccess);
+        }
+
+        var matches = await store.FindDuplicatesAsync(
+            CreateDuplicateQuery(targetCid),
+            TestContext.Current.CancellationToken);
+
+        Assert.Null(matches.Active);
+        Assert.Equal("old-target", matches.LatestCompleted?.Id.Value);
+    }
+
+    [Fact]
+    public async Task AtomicAddRejectsEquivalentActiveTaskBeforeOutputSuffixCanBypassIdentity()
+    {
+        using var store = CreateStore();
+        const long cid = 800_001;
+        var first = CreateQueuedTask("duplicate-a", Path.Combine(_directory, "video"), cid);
+        var second = CreateQueuedTask("duplicate-b", Path.Combine(_directory, "video(1)"), cid);
+        var query = CreateDuplicateQuery(cid);
+
+        var results = await Task.WhenAll(
+            store.AddIfNoActiveDuplicateAsync(
+                first,
+                query,
+                TestContext.Current.CancellationToken),
+            store.AddIfNoActiveDuplicateAsync(
+                second,
+                query,
+                TestContext.Current.CancellationToken));
+
+        Assert.Single(results, result => result.IsSuccess);
+        Assert.Single(results, result => result.Error?.Code == "download.store.active_duplicate");
+        Assert.Single(await store.GetUnfinishedAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task DuplicateLookupUsesCidWhenLegacyMetadataFieldsAreMissing()
+    {
+        using var store = CreateStore();
+        const long cid = 700_001;
+        var legacyMetadata = CreateMetadata("legacy", cid) with
+        {
+            Media = new DownloadMediaIdentity(string.Empty, 0, cid, 0, 1, 0)
+        };
+        var task = DownloadTask.Create(
+            new DownloadTaskId("legacy-identity"),
+            legacyMetadata,
+            CreatePlan(),
+            new DownloadOutput(Path.Combine(_directory, "legacy"), null),
+            _clock.UtcNow);
+        Assert.True((await store.AddAsync(task, TestContext.Current.CancellationToken)).IsSuccess);
+
+        var matches = await store.FindDuplicatesAsync(
+            CreateDuplicateQuery(cid),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(task.Id, matches.Active?.Id);
+    }
+
+    [Fact]
+    public async Task DuplicateLookupFallsBackWhenNewRequestHasNoCid()
+    {
+        using var store = CreateStore();
+        var task = CreateQueuedTask(
+            "current-identity",
+            Path.Combine(_directory, "current"),
+            cid: 700_002);
+        Assert.True((await store.AddAsync(task, TestContext.Current.CancellationToken)).IsSuccess);
+        var query = new DownloadDuplicateQuery(
+            task.Metadata.Media with { Cid = 0 },
+            task.Metadata.Resolution.Id,
+            task.Metadata.VideoCodecName,
+            task.Metadata.AudioCodec,
+            MatchAudioCodec: true);
+
+        var matches = await store.FindDuplicatesAsync(
+            query,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(task.Id, matches.Active?.Id);
+    }
+
+    [Fact]
     public async Task DisposeDoesNotClearProviderPoolOwnedBySiblingConnections()
     {
         var databasePath = Path.Combine(_directory, "download.db");
@@ -442,21 +582,21 @@ public sealed class SqliteDownloadTaskStoreTests : IDisposable
         return task.ConfirmPaused(_clock.UtcNow.AddSeconds(5)).RequireValue();
     }
 
-    private DownloadTask CreateQueuedTask(string id, string outputPath)
+    private DownloadTask CreateQueuedTask(string id, string outputPath, long cid = 2)
     {
         return DownloadTask.Create(
             new DownloadTaskId(id),
-            CreateMetadata(id),
+            CreateMetadata(id, cid),
             CreatePlan(),
             new DownloadOutput(outputPath, null),
             _clock.UtcNow);
     }
 
-    private DownloadTask CreateCompletedTask(string id, long finishedTimestamp)
+    private DownloadTask CreateCompletedTask(string id, long finishedTimestamp, long cid = 2)
     {
         var task = DownloadTask.Create(
             new DownloadTaskId(id),
-            CreateMetadata(id),
+            CreateMetadata(id, cid),
             CreatePlan(),
             new DownloadOutput(Path.Combine(_directory, id), "1 GB"),
             _clock.UtcNow);
@@ -466,10 +606,10 @@ public sealed class SqliteDownloadTaskStoreTests : IDisposable
             _clock.UtcNow.AddSeconds(2)).RequireValue();
     }
 
-    private static DownloadTaskMetadata CreateMetadata(string name)
+    private static DownloadTaskMetadata CreateMetadata(string name, long cid = 2)
     {
         return new DownloadTaskMetadata(
-            new DownloadMediaIdentity("BV1TEST", 1, 2, 3, 1, 1),
+            new DownloadMediaIdentity("BV1TEST", 1, cid, 3, 1, 1),
             "Collection",
             name,
             "00:10",
@@ -487,6 +627,16 @@ public sealed class SqliteDownloadTaskStoreTests : IDisposable
             new Dictionary<string, bool>(StringComparer.Ordinal) { ["video"] = true },
             new Dictionary<string, string>(StringComparer.Ordinal) { ["video"] = "video.m4s" },
             1);
+    }
+
+    private static DownloadDuplicateQuery CreateDuplicateQuery(long cid)
+    {
+        return new DownloadDuplicateQuery(
+            new DownloadMediaIdentity("BV-REQUEST", 99, cid, 88, 1, 1),
+            80,
+            "AVC",
+            new DownloadQuality(30280, "192K"),
+            MatchAudioCodec: true);
     }
 
     private async Task<SqliteConnection> OpenReadOnlyConnectionAsync()

@@ -35,6 +35,12 @@
                                                 asyncImageLoader:ImageBrushLoader.Height="119" />
                                 </Border.Background>
                                 <Grid Width="190" Height="119">
+                                    <Border HorizontalAlignment="Left" VerticalAlignment="Top"
+                                            Margin="5" Padding="6,2" CornerRadius="4"
+                                            IsVisible="{Binding HasMultipleParts}" Background="{DynamicResource BrushMask}">
+                                        <TextBlock Name="namePartCount" Text="{Binding PartCountText}"
+                                                   Foreground="{DynamicResource BrushText}" />
+                                    </Border>
                                     <Image
                                         Name="nameChecked"
                                         Width="24"
@@ -189,7 +195,7 @@
 
             <Grid Name="NameMediaPanel" Grid.Column="1" RowDefinitions="50,*,1,50">
 
-                <Grid Grid.Row="0" Margin="12,8" ColumnDefinitions="*,80">
+                <Grid Grid.Row="0" Margin="12,8" ColumnDefinitions="*,80" IsVisible="{Binding !IsDynamicMode}">
                     <TextBox
                         Grid.Column="0"
                         IsEnabled="{Binding IsEnabled}"
@@ -211,6 +217,7 @@
                 <ListBox
                     x:Name="NameMedias"
                     Grid.Row="1"
+                    AutoScrollToSelectedItem="{Binding !IsDynamicMode}"
                     BorderThickness="0"
                     ItemsSource="{Binding Medias}"
                     ItemContainerTheme="{StaticResource MediaListStyle}"
@@ -291,15 +298,13 @@
                     <Grid
                         Grid.Column="1"
                         HorizontalAlignment="Center"
-                        VerticalAlignment="Center"
-                        IsVisible="{Binding !DownloadCommandGate.IsExecuting}">
-                        <custom:CustomPager DataContext="{Binding Pager}" />
+                        VerticalAlignment="Center">
+                        <Grid IsVisible="{Binding !IsDynamicMode}">
+                            <custom:CustomPager DataContext="{Binding Pager}" />
+                        </Grid>
+                        <Button Content="加载更多动态" Command="{Binding LoadMoreDynamicsCommand}"
+                                IsVisible="{Binding IsDynamicMode}" Theme="{StaticResource BtnStyle}" />
                     </Grid>
-
-                    <custom:DownloadPreparationStatus
-                        Grid.Column="1"
-                        CancelCommand="{Binding CancelDownloadPreparationCommand}"
-                        IsActive="{Binding DownloadCommandGate.IsExecuting}" />
 
                     <Button
                         Grid.Column="2"

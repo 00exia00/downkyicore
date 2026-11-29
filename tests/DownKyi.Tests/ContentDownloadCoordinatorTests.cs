@@ -4,6 +4,7 @@ using DownKyi.Presentation;
 using DownKyi.Services;
 using DownKyi.Services.Download;
 using DownKyi.Services.Media;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DownKyi.Tests;
 
@@ -81,10 +82,11 @@ public sealed class ContentDownloadCoordinatorTests
         Assert.Equal(1, factory.CreateCount);
         Assert.Equal(PlayStreamType.Video, factory.StreamType);
         Assert.Equal(1, session.DirectorySelectionCount);
-        Assert.Equal(2, session.SetInfoCount);
-        Assert.Equal(2, session.GetVideoCount);
-        Assert.Equal(2, session.ParseCount);
-        Assert.Equal(2, session.AddCount);
+        Assert.Equal(0, session.SetInfoCount);
+        Assert.Equal(0, session.GetVideoCount);
+        Assert.Equal(0, session.ParseCount);
+        Assert.Equal(1, session.AddCount);
+        Assert.Equal(2, session.BatchSize);
         Assert.Equal(
             [DownloadInfoKind.Video, DownloadInfoKind.Bangumi],
             infoServiceFactory.CreatedKinds);
@@ -107,6 +109,31 @@ public sealed class ContentDownloadCoordinatorTests
         Assert.Equal(1, session.DirectorySelectionCount);
         Assert.Equal(0, session.SetInfoCount);
         Assert.Equal(0, session.AddCount);
+    }
+
+    [Fact]
+    public async Task TimedOutItemDoesNotBlockRemainingBatchItems()
+    {
+        var session = new RecordingSession(@"D:\Downloads");
+        var infoFactory = new FirstInfoHangsFactory();
+        var coordinator = new ContentDownloadCoordinator(
+            new RecordingFactory(session),
+            infoFactory,
+            NullLogger<ContentDownloadCoordinator>.Instance,
+            TimeSpan.FromMilliseconds(50));
+
+        var result = await coordinator.AddAsync(
+            [
+                new ContentDownloadItem("BV1timeout", DownloadInfoKind.Video, true),
+                new ContentDownloadItem("BV1continues", DownloadInfoKind.Video, true)
+            ],
+            onlySelected: false,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, result);
+        Assert.Equal(2, infoFactory.CreateCount);
+        Assert.Equal(1, session.AddCount);
+        Assert.Equal(1, session.BatchSize);
     }
 
     private sealed class RecordingFactory(IAddToDownloadSession session) : IAddToDownloadServiceFactory
@@ -135,6 +162,20 @@ public sealed class ContentDownloadCoordinatorTests
         public int ParseCount { get; private set; }
 
         public int AddCount { get; private set; }
+
+        public int BatchSize { get; private set; }
+
+        public Task<int> AddBatchAsync(
+            IReadOnlyList<IInfoService> videoInfoServices,
+            string directoryPath,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Assert.Equal(directory, directoryPath);
+            AddCount++;
+            BatchSize = videoInfoServices.Count;
+            return Task.FromResult(BatchSize);
+        }
 
         public Task<string?> SetDirectory(CancellationToken cancellationToken = default)
         {
@@ -220,6 +261,22 @@ public sealed class ContentDownloadCoordinatorTests
             CancellationToken cancellationToken = default)
         {
             return Task.FromException<PlayUrl?>(new NotSupportedException());
+        }
+    }
+
+    private sealed class FirstInfoHangsFactory : IContentInfoServiceFactory
+    {
+        public int CreateCount { get; private set; }
+
+        public async Task<IInfoService> CreateAsync(ContentDownloadItem item, CancellationToken cancellationToken)
+        {
+            CreateCount++;
+            if (CreateCount == 1)
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            }
+
+            return new RecordingInfoService();
         }
     }
 

@@ -18,6 +18,12 @@ internal static class BangumiPlayUrlV2Contract
             result.VideoInfo,
             "result.video_info",
             operationName);
+        if (payload.IsPreview == true
+            || string.Equals(result.PlayVideoType, "preview", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(result.PlayCheck?.PlayDetail, "PLAY_PREVIEW", StringComparison.Ordinal))
+        {
+            throw new BilibiliApiResponseException(operationName, "Playback contains preview-only media.") { FailureKind = BilibiliFailureKind.PreviewOnly };
+        }
         if (payload.Durl == null)
         {
             throw MalformedPayload(operationName, "result.video_info.durl");
@@ -38,9 +44,7 @@ internal static class BangumiPlayUrlV2Contract
             throw MalformedPayload(operationName, "result.video_info.dash.audio");
         }
 
-        if (payload.Durl.Count == 0
-            && payload.Dash.Video.Count == 0
-            && payload.Dash.Audio.Count == 0)
+        if (!VideoStreamApi.HasPlayableMedia(payload))
         {
             throw new BilibiliApiResponseException(
                 operationName,

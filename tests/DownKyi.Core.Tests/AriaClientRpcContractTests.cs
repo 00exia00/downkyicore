@@ -62,6 +62,34 @@ public sealed class AriaClientRpcContractTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RpcTimeoutIsDistinctFromCallerCancellation(bool callerCanceled)
+    {
+        using var cancellation = new CancellationTokenSource();
+        var failure = new TaskCanceledException("fixture", new TimeoutException("ConnectTimeout"));
+        var client = new AriaClient("https://aria-contract.example", 6800, string.Empty,
+            async (_, _, token) =>
+            {
+                if (callerCanceled)
+                {
+                    await cancellation.CancelAsync().ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
+                }
+                throw failure;
+            });
+        if (callerCanceled)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.GetAriaVersionAsync(cancellation.Token));
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<TimeoutException>(() => client.GetAriaVersionAsync(cancellation.Token));
+            Assert.Same(failure, error.InnerException);
+        }
+    }
+
+    [Theory]
     [InlineData("remove")]
     [InlineData("force-remove")]
     [InlineData("remove-result")]

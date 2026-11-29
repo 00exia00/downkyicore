@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
@@ -228,6 +229,9 @@ internal partial class ViewMyFavoritesViewModel : ViewModelBase
         Medias = new RangeObservableCollection<FavoritesMedia>();
 
         #endregion
+
+        Medias.CollectionChanged += (_, _) => DownloadCommandGate.SetScope(
+            string.Join('\n', CreateDownloadItems().Select(item => $"{item.Kind}:{item.Source}")));
     }
 
     #region 命令申明
@@ -245,8 +249,8 @@ internal partial class ViewMyFavoritesViewModel : ViewModelBase
         InitView();
 
         ArrowBack.Fill = DictionaryResource.GetColor("ColorText");
-        // 结束任务
-        CancelOperations();
+        // 停止页面加载。
+        CancelLoadOperations();
 
         if (TryNavigateBack())
         {
@@ -339,6 +343,7 @@ internal partial class ViewMyFavoritesViewModel : ViewModelBase
     public DownKyiAsyncDelegateCommand AddToDownloadCommand => _addToDownloadCommand ??= new DownKyiAsyncDelegateCommand(
         () => AddToDownloadAsync(true),
         _logger,
+        canExecute: () => !IsDisposed && Medias.Count > 0,
         executionGate: DownloadCommandGate);
 
     /// <summary>
@@ -350,12 +355,13 @@ internal partial class ViewMyFavoritesViewModel : ViewModelBase
     public DownKyiAsyncDelegateCommand AddAllToDownloadCommand => _addAllToDownloadCommand ??= new DownKyiAsyncDelegateCommand(
         () => AddToDownloadAsync(false),
         _logger,
+        canExecute: () => !IsDisposed && Medias.Count > 0,
         executionGate: DownloadCommandGate);
 
     private RelayCommand? _cancelDownloadPreparationCommand;
 
     public RelayCommand CancelDownloadPreparationCommand =>
-        _cancelDownloadPreparationCommand ??= new RelayCommand(() => _downloadCancellation?.Cancel());
+        _cancelDownloadPreparationCommand ??= new RelayCommand(() => CancelAndDispose(ref _downloadCancellation));
 
     /// <summary>
     /// 添加所有视频到下载列表事件
@@ -365,11 +371,17 @@ internal partial class ViewMyFavoritesViewModel : ViewModelBase
     /// <summary>
     /// 添加到下载
     /// </summary>
-    /// <param name="isOnlySelected"></param>
+    private IReadOnlyList<ContentDownloadItem> CreateDownloadItems()
+    {
+        return FavoritesSelectionPolicy.CreateDownloadItems(Medias);
+    }
+
     private async Task AddToDownloadAsync(bool isOnlySelected)
     {
-        var cancellationToken = ReplaceCancellationSource(ref _downloadCancellation);
-        var items = FavoritesSelectionPolicy.CreateDownloadItems(Medias);
+        using var batchCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+            (_downloadCancellation ??= new CancellationTokenSource()).Token);
+        var cancellationToken = batchCancellation.Token;
+        var items = CreateDownloadItems();
         try
         {
             var addedCount = await _downloadCoordinator.AddAsync(
@@ -411,15 +423,20 @@ internal partial class ViewMyFavoritesViewModel : ViewModelBase
 
     public override void OnNavigatedFrom(AppNavigationContext navigationContext)
     {
-        CancelOperations();
+        CancelLoadOperations();
         IsEnabled = true;
         base.OnNavigatedFrom(navigationContext);
     }
 
-    private void CancelOperations()
+    private void CancelLoadOperations()
     {
         CancelAndDispose(ref _folderLoadCancellation);
         CancelAndDispose(ref _mediaLoadCancellation);
+    }
+
+    private void CancelAllOperations()
+    {
+        CancelLoadOperations();
         CancelAndDispose(ref _downloadCancellation);
     }
 
@@ -427,7 +444,7 @@ internal partial class ViewMyFavoritesViewModel : ViewModelBase
     {
         if (disposing && !IsDisposed)
         {
-            CancelOperations();
+            CancelAllOperations();
             if (_pager != null)
             {
                 _pager.CurrentChanging -= OnCurrentChangedPager;

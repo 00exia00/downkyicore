@@ -84,7 +84,7 @@ public sealed class InputParsingArchitectureTests
     }
 
     [Fact]
-    public void UserSpaceParsingRequiresAnExactHostAndNumericPath()
+    public void UserSpaceParsingRequiresAnExactHostAndNumericFirstPathSegment()
     {
         var source = Read("ParseEntrance.UserSpace.cs");
 
@@ -93,7 +93,7 @@ public sealed class InputParsingArchitectureTests
             "string.Equals(uri.Host, \"space.bilibili.com\", StringComparison.OrdinalIgnoreCase)",
             source,
             StringComparison.Ordinal);
-        Assert.Contains("segments.Length == 1", source, StringComparison.Ordinal);
+        Assert.Contains("long.TryParse(segments[0], NumberStyles.None", source, StringComparison.Ordinal);
         Assert.DoesNotContain(".Contains(\"space.bilibili.com\"", source, StringComparison.Ordinal);
     }
 

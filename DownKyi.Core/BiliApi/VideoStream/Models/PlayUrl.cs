@@ -17,6 +17,7 @@ public sealed class PlayUrlOrigin : BaseModel
 
 public class PlayUrl : BaseModel
 {
+    [JsonProperty("is_preview")] public bool? IsPreview { get; set; }
     // from
     // result
     // message

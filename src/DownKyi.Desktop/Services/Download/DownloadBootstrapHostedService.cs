@@ -137,6 +137,8 @@ internal sealed class DownloadBootstrapHostedService : IHostedService, IDisposab
         IDownloadRuntime runtime,
         CancellationToken cancellationToken)
     {
+        var recoveredCount = 0;
+        var enqueuedCount = 0;
         foreach (var restoredTask in tasks)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -147,12 +149,21 @@ internal sealed class DownloadBootstrapHostedService : IHostedService, IDisposab
                 task = await _stateWriter
                     .RecoverInterruptedAsync(taskId, cancellationToken)
                     .ConfigureAwait(false);
+                recoveredCount++;
             }
 
             if (task.Phase == DownloadPhase.Queued)
             {
                 await runtime.EnqueueAsync(taskId, cancellationToken).ConfigureAwait(false);
+                enqueuedCount++;
             }
+        }
+
+        if (recoveredCount > 0)
+        {
+            _logger.LogInformationMessage(
+                $"Recovered interrupted downloads at startup; " +
+                $"recovered={recoveredCount}; enqueued={enqueuedCount}.");
         }
     }
 

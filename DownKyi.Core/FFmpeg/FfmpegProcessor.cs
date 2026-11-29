@@ -288,10 +288,7 @@ public sealed class FfmpegProcessor : IFfmpegMediaMuxer
     {
         ArgumentNullException.ThrowIfNull(commandFactory);
         ArgumentException.ThrowIfNullOrWhiteSpace(destination);
-        var extension = Path.GetExtension(destination);
-        var temporaryOutput = Path.Combine(
-            Path.GetDirectoryName(Path.GetFullPath(destination))!,
-            $".{Path.GetFileNameWithoutExtension(destination)}-{Guid.NewGuid():N}.partial{extension}");
+        var temporaryOutput = FfmpegTemporaryOutputPath.Create(destination);
         try
         {
             using var slot = await _operationGate.EnterAsync(cancellationToken).ConfigureAwait(false);

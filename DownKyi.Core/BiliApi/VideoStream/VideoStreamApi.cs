@@ -8,6 +8,9 @@ namespace DownKyi.Core.BiliApi.VideoStream;
 
 public static partial class VideoStreamApi
 {
+    private static readonly TimeSpan DefaultWebPageRequestTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan PlayInfoRegexTimeout = TimeSpan.FromSeconds(2);
+
     internal enum PlayUrlPayloadField
     {
         Data,
@@ -42,7 +45,7 @@ public static partial class VideoStreamApi
             { "qn", quality },
         };
 
-        if (bvid != null)
+        if (!string.IsNullOrWhiteSpace(bvid))
         {
             parameters.Add("bvid", bvid);
         }
@@ -87,8 +90,35 @@ public static partial class VideoStreamApi
         int p,
         CancellationToken cancellationToken = default)
     {
+        return await client.GetVideoPlayUrlWebPageAsync(
+            keys,
+            unixTimeSeconds,
+            avid,
+            bvid,
+            cid,
+            p,
+            DefaultWebPageRequestTimeout,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async Task<PlayUrl?> GetVideoPlayUrlWebPageAsync(
+        this IBilibiliApiClient client,
+        WbiKeys keys,
+        long unixTimeSeconds,
+        long avid,
+        string bvid,
+        long cid,
+        int p,
+        TimeSpan webPageRequestTimeout,
+        CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(webPageRequestTimeout, TimeSpan.Zero);
         var url = BuildVideoPlayPageUrl(avid, bvid, p);
-        var playUrl = await GetPlayUrlWebPageAsync(client, url, cancellationToken)
+        var playUrl = await GetPlayUrlWebPageAsync(
+                client,
+                url,
+                webPageRequestTimeout,
+                cancellationToken)
             .ConfigureAwait(false);
         if (playUrl == null)
         {
@@ -140,7 +170,7 @@ public static partial class VideoStreamApi
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(episodeId);
         var baseUrl = $"https://api.bilibili.com/pgc/player/web/v2/playurl?cid={cid}&ep_id={episodeId}&qn={quality}&fourk=1&fnver=0&fnval=4048";
         string url;
-        if (bvid != null)
+        if (!string.IsNullOrWhiteSpace(bvid))
         {
             url = $"{baseUrl}&bvid={bvid}";
         }
@@ -153,14 +183,11 @@ public static partial class VideoStreamApi
             return null;
         }
 
-        const string referer = "https://www.bilibili.com";
-        var response = await BiliApiRequest.RequestJsonAsync<BangumiPlayUrlV2Origin>(
+        var response = await RequestPlaybackAsync<BangumiPlayUrlV2Origin>(
             client,
             url,
-            referer,
             nameof(GetBangumiPlayUrlAsync),
-            "GetBangumiPlayUrl()",
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+            cancellationToken).ConfigureAwait(false);
 
         return BangumiPlayUrlV2Contract.SelectPayload(response, nameof(GetBangumiPlayUrlAsync));
     }
@@ -223,17 +250,48 @@ public static partial class VideoStreamApi
         string operationName,
         CancellationToken cancellationToken = default)
     {
-        const string referer = "https://www.bilibili.com";
-        var response = await BiliApiRequest.RequestJsonAsync<PlayUrlOrigin>(
-            client,
-            url,
-            referer,
-            operationName,
-            "GetPlayUrl()",
-            cancellationToken: cancellationToken).ConfigureAwait(false);
-
+        var response = await RequestPlaybackAsync<PlayUrlOrigin>(client, url, operationName, cancellationToken)
+            .ConfigureAwait(false);
         return SelectPlayUrlPayload(response, payloadField, operationName);
     }
+
+    private static async Task<T> RequestPlaybackAsync<T>(
+        IBilibiliApiClient client,
+        string url,
+        string operationName,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return await BiliApiRequest.RequestJsonAsync<T>(
+                    client,
+                    url,
+                    "https://www.bilibili.com",
+                    operationName,
+                    "GetPlayUrl()",
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (attempt == 0 && IsTransientPlaybackFailure(exception)
+                                              && !cancellationToken.IsCancellationRequested)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+        }
+    }
+
+    private static bool IsTransientPlaybackFailure(Exception exception) => exception switch
+    {
+        BilibiliApiResponseException { Code: -500 or -502 or -504 or -509 } => true,
+        HttpRequestException
+        {
+            StatusCode: null or System.Net.HttpStatusCode.RequestTimeout
+            or System.Net.HttpStatusCode.TooManyRequests or >= System.Net.HttpStatusCode.InternalServerError
+        } => true,
+        IOException => true,
+        _ => false
+    };
 
     internal static PlayUrl SelectPlayUrlPayload(
         PlayUrlOrigin response,
@@ -256,6 +314,12 @@ public static partial class VideoStreamApi
                 $"{operationName} returned no '{fieldName}' playback payload.");
         }
 
+        if (payload.Durl == null || payload.Dash == null
+            || payload.Dash.Video == null || payload.Dash.Audio == null)
+        {
+            throw new BilibiliApiResponseException(operationName, "Playback contains malformed media collections.");
+        }
+
         if (!HasPlayableMedia(payload))
         {
             throw new BilibiliApiResponseException(
@@ -263,14 +327,18 @@ public static partial class VideoStreamApi
                 $"{operationName} returned an empty '{fieldName}' playback payload.");
         }
 
+        if (payload.IsPreview == true)
+        {
+            throw new BilibiliApiResponseException(operationName, "Playback contains preview-only media.") { FailureKind = BilibiliFailureKind.PreviewOnly };
+        }
+
         return payload;
     }
 
-    private static bool HasPlayableMedia(PlayUrl payload)
+    internal static bool HasPlayableMedia(PlayUrl payload)
     {
         return payload.Durl.Count > 0
-               || payload.Dash.Video.Count > 0
-               || payload.Dash.Audio.Count > 0;
+               || payload.Dash is { } dash && (dash.Video.Count > 0 || HasDashAudio(dash));
     }
 
     /// <summary>
@@ -281,16 +349,31 @@ public static partial class VideoStreamApi
     private static async Task<PlayUrl?> GetPlayUrlWebPageAsync(
         IBilibiliApiClient client,
         string url,
+        TimeSpan requestTimeout,
         CancellationToken cancellationToken = default)
     {
         const string referer = "https://www.bilibili.com";
-        var response = await BiliApiRequest.RequestTextAsync(
-            client,
-            url,
-            referer,
-            nameof(GetPlayUrlWebPageAsync),
-            "GetPlayUrlPc()",
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+        string response;
+        using (var requestCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+        {
+            requestCancellation.CancelAfter(requestTimeout);
+            try
+            {
+                response = await BiliApiRequest.RequestTextAsync(
+                    client,
+                    url,
+                    referer,
+                    nameof(GetPlayUrlWebPageAsync),
+                    "GetPlayUrlPc()",
+                    cancellationToken: requestCancellation.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested
+                && requestCancellation.IsCancellationRequested)
+            {
+                return null;
+            }
+        }
+
         if (string.IsNullOrWhiteSpace(response))
         {
             return null;
@@ -298,12 +381,15 @@ public static partial class VideoStreamApi
 
         try
         {
-            var regex = new Regex(@"<script>window\.__playinfo__=(.*?)<\/script>");
+            var regex = new Regex(
+                @"window\.__playinfo__\s*=\s*(\{.*?\})\s*;?\s*</script\s*>",
+                RegexOptions.CultureInvariant | RegexOptions.Singleline,
+                PlayInfoRegexTimeout);
             var m = regex.Match(response);
             PlayUrlOrigin? playUrl = null;
             if (m.Success)
             {
-                playUrl = JsonConvert.DeserializeObject<PlayUrlOrigin>(m.Groups[1].ToString());
+                playUrl = BiliApiRequest.ParseJson<PlayUrlOrigin>(m.Groups[1].Value, nameof(GetPlayUrlWebPageAsync));
             }
 
             if (playUrl == null)
@@ -311,10 +397,20 @@ public static partial class VideoStreamApi
                 return null;
             }
 
-            return SelectPlayUrlPayload(
-                playUrl,
-                PlayUrlPayloadField.Data,
-                nameof(GetPlayUrlWebPageAsync));
+            if (playUrl.Data != null)
+            {
+                return SelectPlayUrlPayload(playUrl, PlayUrlPayloadField.Data, nameof(GetPlayUrlWebPageAsync));
+            }
+
+            if (playUrl.Result != null && HasPlayableMedia(playUrl.Result))
+            {
+                return SelectPlayUrlPayload(playUrl, PlayUrlPayloadField.Result, nameof(GetPlayUrlWebPageAsync));
+            }
+
+            var bangumi = JsonConvert.DeserializeObject<BangumiPlayUrlV2Origin>(m.Groups[1].Value);
+            return bangumi == null
+                ? null
+                : BangumiPlayUrlV2Contract.SelectPayload(bangumi, nameof(GetPlayUrlWebPageAsync));
         }
         catch (OperationCanceledException)
         {

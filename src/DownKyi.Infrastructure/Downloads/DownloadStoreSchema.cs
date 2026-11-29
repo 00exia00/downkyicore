@@ -6,9 +6,9 @@ using Microsoft.Data.Sqlite;
 
 namespace DownKyi.Infrastructure.Downloads;
 
-internal static class DownloadStoreSchema
+internal static partial class DownloadStoreSchema
 {
-    public const int CurrentVersion = 3;
+    public const int CurrentVersion = 4;
 
     private enum VersionTwoColumn
     {
@@ -70,6 +70,12 @@ internal static class DownloadStoreSchema
             if (currentVersion < 3)
             {
                 await ApplyVersionThreeAsync(connection, transaction, clock.UtcNow, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            if (currentVersion < 4)
+            {
+                await ApplyVersionFourAsync(connection, transaction, clock.UtcNow, cancellationToken)
                     .ConfigureAwait(false);
             }
 
@@ -455,7 +461,7 @@ internal static class DownloadStoreSchema
 
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "PRAGMA user_version = 3";
+        command.CommandText = "PRAGMA user_version = 4";
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 

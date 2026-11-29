@@ -144,6 +144,9 @@ internal class ViewSeasonsSeriesDetailViewModel : ViewModelBase
         DownloadManage.Height = 24;
         DownloadManage.Width = 24;
         DownloadManage.Fill = DictionaryResource.GetColor("ColorPrimary");
+
+        Medias.CollectionChanged += (_, _) => DownloadCommandGate.SetScope(
+            string.Join('\n', CreateDownloadItems().Select(item => item.Bvid)));
     }
 
     private RelayCommand? _backSpaceCommand;
@@ -153,7 +156,7 @@ internal class ViewSeasonsSeriesDetailViewModel : ViewModelBase
     protected internal override void ExecuteBackSpace()
     {
         ArrowBack.Fill = DictionaryResource.GetColor("ColorText");
-        CancelOperations();
+        CancelLoadOperations();
         if (TryNavigateBack())
         {
             return;
@@ -206,6 +209,7 @@ internal class ViewSeasonsSeriesDetailViewModel : ViewModelBase
         _addToDownloadCommand ??= new DownKyiAsyncDelegateCommand(
             () => AddToDownloadAsync(true),
             _logger,
+            canExecute: () => !IsDisposed && Medias.Count > 0,
             executionGate: DownloadCommandGate);
 
     private DownKyiAsyncDelegateCommand? _addAllToDownloadCommand;
@@ -214,19 +218,27 @@ internal class ViewSeasonsSeriesDetailViewModel : ViewModelBase
         _addAllToDownloadCommand ??= new DownKyiAsyncDelegateCommand(
             () => AddToDownloadAsync(false),
             _logger,
+            canExecute: () => !IsDisposed && Medias.Count > 0,
             executionGate: DownloadCommandGate);
 
     private RelayCommand? _cancelDownloadPreparationCommand;
 
     public RelayCommand CancelDownloadPreparationCommand =>
-        _cancelDownloadPreparationCommand ??= new RelayCommand(() => _downloadCancellation?.Cancel());
+        _cancelDownloadPreparationCommand ??= new RelayCommand(() => CancelAndDispose(ref _downloadCancellation));
+
+    private SeasonsSeriesDownloadItem[] CreateDownloadItems()
+    {
+        return Medias
+            .Select(media => new SeasonsSeriesDownloadItem(media.Bvid, media.IsSelected))
+            .ToArray();
+    }
 
     private async Task AddToDownloadAsync(bool onlySelected)
     {
-        var cancellationToken = ReplaceCancellationSource(ref _downloadCancellation);
-        var items = Medias
-            .Select(media => new SeasonsSeriesDownloadItem(media.Bvid, media.IsSelected))
-            .ToArray();
+        using var batchCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+            (_downloadCancellation ??= new CancellationTokenSource()).Token);
+        var cancellationToken = batchCancellation.Token;
+        var items = CreateDownloadItems();
         try
         {
             var addedCount = await _coordinator
@@ -378,7 +390,7 @@ internal class ViewSeasonsSeriesDetailViewModel : ViewModelBase
             return;
         }
 
-        CancelOperations();
+        CancelLoadOperations();
         IsEnabled = true;
         Medias.Clear();
         IsSelectAll = false;
@@ -396,15 +408,20 @@ internal class ViewSeasonsSeriesDetailViewModel : ViewModelBase
 
     public override void OnNavigatedFrom(AppNavigationContext navigationContext)
     {
-        CancelOperations();
+        CancelLoadOperations();
         IsEnabled = true;
         LoadingVisibility = false;
         base.OnNavigatedFrom(navigationContext);
     }
 
-    private void CancelOperations()
+    private void CancelLoadOperations()
     {
         CancelAndDispose(ref _loadCancellation);
+    }
+
+    private void CancelAllOperations()
+    {
+        CancelLoadOperations();
         CancelAndDispose(ref _downloadCancellation);
     }
 
@@ -412,7 +429,7 @@ internal class ViewSeasonsSeriesDetailViewModel : ViewModelBase
     {
         if (disposing && !IsDisposed)
         {
-            CancelOperations();
+            CancelAllOperations();
             if (Pager != null)
             {
                 Pager.CurrentChanging -= OnCurrentChangedPager;

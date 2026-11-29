@@ -94,7 +94,7 @@ internal sealed class AriaDownloadAddressResolver : IDisposable
                 userAgent,
                 credentials);
             using var request = CreateProbeRequest(current, taskHeaders);
-            using var response = await _http.SendAsync(
+            using var response = await SendProbeAsync(
                 request,
                 cancellationToken).ConfigureAwait(false);
             if (!IsRedirect(response.StatusCode))
@@ -126,6 +126,21 @@ internal sealed class AriaDownloadAddressResolver : IDisposable
             }
 
             current = next;
+        }
+    }
+
+    private async Task<HttpResponseMessage> SendProbeAsync(
+        HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            // SocketsHttpHandler reports ConnectTimeout as TaskCanceledException.
+            // Preserve caller cancellation, but let the backend retry transport timeouts.
+            throw new TimeoutException("Download address validation timed out.", exception);
         }
     }
 

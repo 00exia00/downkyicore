@@ -241,9 +241,7 @@ internal sealed class FfmpegConcatRuntime
                 foreach (var strategy in FfmpegProcessingPlan.BuildConcatPlan(hardwareEncoder, allowStreamCopy))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var temporaryOutput = Path.Combine(
-                        outputDirectory,
-                        $".{Path.GetFileNameWithoutExtension(outputFile)}-{Guid.NewGuid():N}.partial.mp4");
+                    var temporaryOutput = FfmpegTemporaryOutputPath.Create(outputFile);
                     try
                     {
                         progress?.Invoke($"FFmpeg {strategy}");

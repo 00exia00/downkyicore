@@ -273,6 +273,11 @@ public sealed class DownloadPipelineCommitBoundaryTests
             return Task.FromResult(OperationResult.Success());
         }
 
+        public Task<OperationResult> AddIfNoActiveDuplicateAsync(
+            DownloadTask task,
+            DownloadDuplicateQuery duplicateQuery,
+            CancellationToken cancellationToken) => AddAsync(task, cancellationToken);
+
         public Task<OperationResult> UpdateAsync(
             DownloadTask task,
             long expectedVersion,
@@ -317,6 +322,16 @@ public sealed class DownloadPipelineCommitBoundaryTests
             CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<DownloadTask>>(
                 Current == null || Current.Phase == DownloadPhase.Completed ? [] : [Current]);
+
+        public Task<DownloadDuplicateMatches> FindDuplicatesAsync(
+            DownloadDuplicateQuery duplicateQuery,
+            CancellationToken cancellationToken) => Task.FromResult(new DownloadDuplicateMatches(
+                Current != null && Current.Phase != DownloadPhase.Completed && duplicateQuery.Matches(Current)
+                    ? Current
+                    : null,
+                Current?.Phase == DownloadPhase.Completed && duplicateQuery.Matches(Current)
+                    ? Current
+                    : null));
 
         public Task<bool> IsOutputPathReservedAsync(
             string basePath,

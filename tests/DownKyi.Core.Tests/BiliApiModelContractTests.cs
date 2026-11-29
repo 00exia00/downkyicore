@@ -1,4 +1,5 @@
 using DownKyi.Core.Aria2cNet.Client.Entity;
+using DownKyi.Core.BiliApi;
 using DownKyi.Core.BiliApi.Bangumi.Models;
 using DownKyi.Core.BiliApi.BiliUtils;
 using DownKyi.Core.BiliApi.Favorites.Models;
@@ -134,6 +135,86 @@ public sealed class BiliApiModelContractTests
         Assert.Equal(2, page.PageNum);
         Assert.Equal(20, page.PageSize);
         Assert.Equal(42, page.Total);
+    }
+
+    [Fact]
+    public void SpaceSettingsAcceptsEmptyArrayWhenNoCustomSettingsExist()
+    {
+        var settings = JsonConvert.DeserializeObject<SpaceSettingsOrigin>("""
+            { "status": true, "data": [] }
+            """);
+
+        Assert.NotNull(settings);
+        Assert.True(settings.Status);
+        Assert.NotNull(settings.Data);
+        Assert.Empty(settings.Data.Toutu.Limg);
+    }
+
+    [Fact]
+    public void SpaceSettingsStillDeserializesObjectPayload()
+    {
+        var settings = JsonConvert.DeserializeObject<SpaceSettingsOrigin>("""
+            {
+              "status": true,
+              "data": { "toutu": { "l_img": "space/background.png" } }
+            }
+            """);
+
+        Assert.Equal("space/background.png", settings?.Data?.Toutu.Limg);
+    }
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("{}")]
+    public async Task SpaceSettingsEndpointAcceptsDefaultSettingsPayload(string payload)
+    {
+        var client = new StubBilibiliApiClient((_, _) =>
+            Task.FromResult($$"""{"status":true,"data":{{payload}}}"""));
+
+        var settings = await client.GetSpaceSettingsAsync(42, TestContext.Current.CancellationToken).ConfigureAwait(true);
+
+        Assert.NotNull(settings);
+        Assert.Empty(settings.Toutu.Limg);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("[{}]")]
+    [InlineData("[1]")]
+    [InlineData("false")]
+    [InlineData("42")]
+    [InlineData("\"unexpected\"")]
+    public async Task SpaceSettingsEndpointRejectsMalformedSuccessfulPayload(string payload)
+    {
+        var client = new StubBilibiliApiClient((_, _) =>
+            Task.FromResult($$"""{"status":true,"data":{{payload}}}"""));
+
+        var exception = await Assert.ThrowsAsync<BilibiliApiResponseException>(() =>
+            client.GetSpaceSettingsAsync(42, TestContext.Current.CancellationToken)).ConfigureAwait(true);
+
+        Assert.Equal("GetSpaceSettingsAsync", exception.Operation);
+    }
+
+    [Theory]
+    [InlineData("{\"status\":false,\"data\":[]}")]
+    [InlineData("{\"status\":false,\"data\":null}")]
+    public async Task SpaceSettingsEndpointPreservesUnavailableStatus(string response)
+    {
+        var client = new StubBilibiliApiClient((_, _) => Task.FromResult(response));
+
+        Assert.Null(await client.GetSpaceSettingsAsync(42, TestContext.Current.CancellationToken).ConfigureAwait(true));
+    }
+
+    [Fact]
+    public async Task SpaceSettingsEndpointStillRejectsApiFailure()
+    {
+        var client = new StubBilibiliApiClient((_, _) =>
+            Task.FromResult("""{"code":-101,"status":false,"data":[]}"""));
+
+        var exception = await Assert.ThrowsAsync<BilibiliApiResponseException>(() =>
+            client.GetSpaceSettingsAsync(42, TestContext.Current.CancellationToken)).ConfigureAwait(true);
+
+        Assert.Equal(-101, exception.Code);
     }
 
     [Fact]

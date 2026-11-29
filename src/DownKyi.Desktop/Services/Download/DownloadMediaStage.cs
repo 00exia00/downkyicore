@@ -46,6 +46,11 @@ internal sealed class DownloadMediaStage : IDownloadPipelineStage
     {
         ArgumentNullException.ThrowIfNull(context);
         context.EnsureActive(cancellationToken);
+        if (!context.NeedsMedia)
+        {
+            return DownloadStageResult.Success(Name);
+        }
+
         var playUrl = context.Downloading.PlayUrl;
         context.MediaKind = DetectMediaKind(playUrl);
         if (context.MediaKind == DownloadMediaKind.Dash)
@@ -69,7 +74,8 @@ internal sealed class DownloadMediaStage : IDownloadPipelineStage
     internal static DownloadMediaKind DetectMediaKind(PlayUrl? playUrl)
     {
         if (playUrl?.Dash is { } dash &&
-            (dash.Video.Count > 0 || dash.Audio.Count > 0))
+            (dash.Video.Count > 0 || dash.Audio.Count > 0 || dash.Dolby?.Audio.Count > 0
+             || !string.IsNullOrWhiteSpace(dash.Flac?.Audio?.BaseAddress)))
         {
             return DownloadMediaKind.Dash;
         }

@@ -586,10 +586,12 @@ type: core
 paths:
   - src/DownKyi.Infrastructure/Time/SystemClock.cs
   - src/DownKyi.Infrastructure/Downloads/SqliteDownloadTaskStore.cs
+  - src/DownKyi.Infrastructure/Downloads/SqliteDownloadTaskStore.Duplicates.cs
   - src/DownKyi.Infrastructure/Downloads/DownloadTaskRecordMapper.cs
   - src/DownKyi.Infrastructure/Downloads/DownloadTaskSqlReader.cs
   - src/DownKyi.Infrastructure/Downloads/DownloadTaskSqlWriter.cs
   - src/DownKyi.Infrastructure/Downloads/DownloadStoreSchema.cs
+  - src/DownKyi.Infrastructure/Downloads/DownloadStoreSchema.Duplicates.cs
   - src/DownKyi.Infrastructure/Downloads/DownloadProgressWriteBehind.cs
 responsibility: Implements Application time and download persistence contracts using a transaction coordinator, dedicated row mapper/read/write owners, pooled SQLite connections, and bounded background writes.
 inbound:
@@ -601,6 +603,8 @@ contracts:
   - Infrastructure never references Desktop or Prism.
   - SystemClock returns UTC time; deterministic tests replace IClock at the composition boundary.
   - SQLite uses one short pooled connection per operation, WAL, parameterized queries, optimistic versions, and transactional state moves.
+  - Schema v4 indexes persisted media identifiers. Duplicate candidate lookup uses those indexes and verifies quality/codec semantics in Domain code instead of scanning paged UI history.
+  - Active duplicate verification and task insertion share one immediate SQLite transaction, so path suffixing or concurrent add sessions cannot admit two equivalent active tasks.
   - `SqliteDownloadTaskStore` owns initialization, transactions, and public query coordination; record restoration, quarantine reads, and SQL write commands stay in their dedicated owners.
   - Existing databases are backed up before schema migration; failed migrations roll back and never advance `user_version`.
   - One malformed row is quarantined with record ID, field, and sanitized reason; raw JSON and personal paths are not copied into diagnostics.
@@ -1352,6 +1356,7 @@ id: service.user-space-pages
 type: service
 paths:
   - src/DownKyi.Desktop/Services/UserSpace/UserSpacePageCoordinator.cs
+  - src/DownKyi.Desktop/Services/UserSpace/UserSpacePageCoordinator.PublicationDuration.cs
   - DownKyi.Core/BiliApi/Users/UserSpace.cs
   - DownKyi.Core/BiliApi/Users/UserInfo.cs
   - DownKyi.Core/BiliApi/Users/UserStatus.cs
@@ -1367,6 +1372,7 @@ contracts:
   - Profile and statistics are separate operations so secondary API latency does not delay first content.
   - A bare `bilibili.com/list/<positive MID>` maps to all publications. A list URL with non-empty `sid` is a series contract and is not guessed as all publications.
   - Publication page snapshots preserve the server's exact filtered total and the coordinator forwards the active keyword into WBI signing.
+  - Collapsed collection cards use `season_id` to count and sum unique archives across every collection page, displaying a video-count badge and total duration. Each collection is loaded once per publication-page request with bounded concurrency and cancellation. Incomplete or failed lookups display an unknown total rather than the latest episode duration or a partial sum.
 hazards:
   - `Services.UserSpace` and the core `UserSpace` API share a name; use an explicit alias at the boundary.
   - Legacy custom publication JSON handling remains because Bilibili sometimes returns `"--"` for play counts.
@@ -1426,7 +1432,7 @@ outbound:
   - service.video-tag-provider
 contracts:
   - Ordinary video details and playback acquire WBI keys on demand; parsing cannot depend on home-page account refresh or login state.
-  - Ordinary video playback selects `data`, bangumi selects `result`, and cheese selects `data` from their declared endpoint envelopes.
+  - Ordinary video playback selects `data`, bangumi v2 selects `result.video_info`, and cheese selects `data`. `VideoStreamApi` owns source fallback based on requested media/quality and one retry for transient API failures; preview-only playback is rejected.
   - Video info requires valid AV/BV identifiers, at least one page, and a positive CID before it can become a successful detail result.
   - Stream and tag operations receive the token owned by their current caller; no service or page captures an earlier operation token.
 hazards:
@@ -1585,7 +1591,7 @@ contracts:
   - Public method names and URL constants are compatibility surface; partial files divide responsibility without creating a second parser.
   - Canonical AV/BV, bangumi, cheese, favorite, user-space, and bare publication-list forms retain their established numeric or string result.
   - Unrecognized non-null input returns the established `-1` or empty-string sentinel; null input throws `ArgumentNullException`.
-  - User-space URLs require an HTTP(S) URI with the exact `space.bilibili.com` host and one numeric path segment; host substrings and mixed paths are rejected.
+  - User-space URLs require an HTTP(S) URI with the exact `space.bilibili.com` host. The first path segment identifies the user by numeric UID, including on subpages such as `/<uid>/upload/video`.
   - A bare `bilibili.com/list/<positive MID>` is an uploader list, while `list/ml...` remains a favorites route and non-empty `sid` remains a series route.
 hazards:
   - Broad substring matching can turn attacker-controlled hosts into trusted navigation input.
@@ -1782,6 +1788,7 @@ paths:
   - src/DownKyi.Desktop/Services/Download/AddToDownloadServiceFactory.cs
   - src/DownKyi.Desktop/Services/Download/DownloadContentSelection.cs
   - src/DownKyi.Desktop/Services/Download/DownloadDuplicatePolicy.cs
+  - src/DownKyi.Desktop/Services/Download/DownloadDuplicateQueryFactory.cs
   - src/DownKyi.Desktop/Services/Download/DownloadTaskDraftFactory.cs
   - src/DownKyi.Desktop/Services/Download/DownloadMovieMetadataBuilder.cs
   - src/DownKyi.Desktop/Services/Download/IAddToDownloadSession.cs
@@ -1806,16 +1813,18 @@ contracts:
   - `ContentDownloadCoordinator` owns the session factory, checks selection/cancellation before opening a dialog, selects one directory, and checks cancellation between queued items.
   - Video and bangumi info-service construction is selected by an injected factory and receives the operation cancellation token; ViewModels cannot construct sessions, select directories, or duplicate parse/add loops.
   - Directory selection returning null means user canceled; no task should be queued.
+  - A content batch delegates all prepared info services to one add session. `DownloadPlaybackPreparation` bounds each page and continues after classified unavailability. `VideoPagePlaybackMapper` picks the highest usable lower quality when the requested quality is unavailable; admission proceeds without a quality-confirmation dialog.
   - `AddToDownloadService` owns only session state, parsing, directory/content selection and admission. It cannot scan download projections, construct legacy task models, build file names or load optional tags.
-  - `DownloadDuplicatePolicy` alone inspects active/completed projections. The accepted Ask path commits the persisted delete transition before removing the completed UI projection; rejection and JumpOver preserve both.
+  - `DownloadDuplicatePolicy` queries the durable task owner rather than paged UI projections. JumpOver rejects a persisted completed match, ReDownload permits a new task, and Ask permits it only after acceptance; none of these policies deletes the prior history record.
   - `DownloadTaskDraftFactory` is stateless and receives one immutable `ApplicationSettings` snapshot plus immutable content selection. It owns zone, filename/collision, stream-type and legacy-compatible task construction without reading a settings singleton or service.
   - `DownloadMovieMetadataBuilder` alone loads optional tags. Current-operation cancellation propagates; classified optional API/transport failures log one warning and continue with empty tags.
-  - Existing downloaded/downloading records must be checked before inserting duplicates.
+  - Existing downloaded/downloading records are matched by the stable Domain duplicate query before insertion. CID remains authoritative for legacy compatibility; records without CID fall back to episode, BVID or AVID plus compatible page/order metadata.
+  - Requested content participates in duplicate equality, so a subtitle-only request is distinct from a video request. Admission retries the existing output allocator after a transaction-level reservation conflict, and completes queue handoff after persistence even if the initiating caller is canceled.
   - Video-detail receives `IVideoDetailDownloadCoordinator`; favorites, history, watch-later, publication, bangumi-follow, and season/series pages receive only their shared coordinator.
   - `IAddToDownloadSession` isolates the legacy mutable add implementation so queue orchestration is tested without network, SQLite, dialogs, or user paths.
   - Duplicate-task feedback goes through the injected `IUserNotificationService`; add sessions and coordinators cannot accept or publish global event-bus messages.
   - Directory selection, duplicate confirmation, parsing, and persistence propagate the operation cancellation token through the typed dialog boundary.
-  - The duplicate policy receives list/storage owners explicitly and cannot resolve them through App.
+  - The duplicate policy receives the typed Application task owner explicitly and cannot resolve storage or projections through App.
   - Add factory, content coordinator, and info-service construction share the injected settings owner; file naming and quality selection receive a captured snapshot, while duplicate policy receives only the selected repeat strategy.
 hazards:
   - Running add logic on stale VideoInfoView snapshots can enqueue wrong media.
@@ -1997,8 +2006,8 @@ outbound:
 contracts:
   - A bounded Channel and fixed workers own queue consumption; global shutdown and per-task cancellation cannot create unbounded transfer tasks.
   - New, resumed, and persisted startup tasks enqueue `DownloadTaskId` directly; no runtime owner scans an observable UI collection for work.
-  - `DownloadTaskAdmissionService` is the singleton admission coordinator. Under one asynchronous gate it probes indexed candidates, resolves on-disk collisions, persists the selected base path, then publishes the UI projection and queue ID; it never reloads all unfinished tasks for each admission.
-  - SQLite schema v3 stores the normalized active reservation key in `download_base`. Task insertion claims that key in the same transaction, and a partial unique index rejects check-then-insert races. The Domain/SQLite store remains the ownership truth; no mutable path registry, cache, or UI collection owns reservations.
+  - `DownloadTaskAdmissionService` is the singleton admission coordinator. Under one asynchronous gate it resolves on-disk/path-reservation collisions, asks the store to atomically reject an equivalent active task and persist the selected base path, then publishes the UI projection and queue ID; it never reloads all unfinished tasks for each admission.
+  - SQLite schema v4 retains the schema-v3 normalized active reservation key in `download_base` and adds indexed media-identity lookup. Task insertion claims the output key and verifies active duplicate identity in the same immediate transaction. The Domain/SQLite store remains the ownership truth; no mutable path registry, cache, or UI collection owns either decision.
   - `SqliteDownloadTaskStore` owns only its initialization gate and operation-scoped connections. Its disposal cannot clear the provider-global connection pool shared by sibling stores or connections; process/test-host teardown is the only layer allowed to perform global pool cleanup.
   - Queued, Downloading, Pausing, Paused, Failed, and Canceled tasks retain normalized output reservations. Canceled tasks release the claim only after generated-file cleanup succeeds and the task commits Deleted; Completed tasks release it during the completion transaction. Existing output files still prevent reuse.
   - Output-path comparison is ordinal and case-insensitive on Windows and macOS, and ordinal on Linux. The macOS rule is deliberately fail-closed for the default case-insensitive filesystems. When automatic numeric suffixing is disabled, any active or on-disk collision rejects admission instead of silently renaming the output.

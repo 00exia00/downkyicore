@@ -53,8 +53,14 @@ internal sealed record PublicationPageSnapshot(
     IReadOnlyList<PublicationMedia> Medias,
     int TotalCount);
 
+internal sealed record DynamicVideoPageSnapshot(
+    IReadOnlyList<PublicationMedia> Medias, bool HasMore, string Offset);
+
 internal interface IUserSpacePageCoordinator
 {
+    Task<DynamicVideoPageSnapshot> LoadDynamicVideoPageAsync(
+        long mid, string? offset, CancellationToken cancellationToken);
+
     Task<PublicationPageSnapshot> LoadPublicationPageAsync(
         long mid,
         int page,
@@ -75,7 +81,7 @@ internal interface IUserSpacePageCoordinator
         CancellationToken cancellationToken);
 }
 
-internal sealed class UserSpacePageCoordinator : IUserSpacePageCoordinator
+internal sealed partial class UserSpacePageCoordinator : IUserSpacePageCoordinator
 {
     private readonly ISettingsStore _settingsStore;
     private readonly IWbiKeyProvider _wbiKeyProvider;
@@ -118,18 +124,22 @@ internal sealed class UserSpacePageCoordinator : IUserSpacePageCoordinator
                 cancellationToken: cancellationToken),
             TimeProvider.System,
             cancellationToken).ConfigureAwait(false);
+        var partSummaries = await LoadPublicationPartSummariesAsync(
+            publication?.List.Vlist ?? [], cancellationToken).ConfigureAwait(false);
         return await Task.Run(() => MapPublicationPage(
             publication,
             _navigationService,
             _logger,
-            cancellationToken), cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            partSummaries), cancellationToken).ConfigureAwait(false);
     }
 
     internal static PublicationPageSnapshot MapPublicationPage(
         SpacePublication? publication,
         IAppNavigationService navigationService,
         ILogger logger,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyDictionary<string, (int PartCount, long Duration)>? partSummaries = null)
     {
         ArgumentNullException.ThrowIfNull(navigationService);
         ArgumentNullException.ThrowIfNull(logger);
@@ -150,11 +160,16 @@ internal sealed class UserSpacePageCoordinator : IUserSpacePageCoordinator
         foreach (var video in videos)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            (int PartCount, long Duration) parts = default;
+            var identity = GetPublicationVideoIdentity(video);
+            var hasPartSummary = identity != null && partSummaries?.TryGetValue(identity, out parts) == true;
             result.Add(new PublicationMedia(navigationService, AppRoute.Publication)
             {
                 Avid = video.Aid,
                 Bvid = video.Bvid,
-                Duration = video.Length,
+                PartCount = hasPartSummary ? parts.PartCount : null,
+                Duration = hasPartSummary ? Format.FormatDuration3(parts.Duration)
+                    : partSummaries == null ? video.Length : "总时长未知",
                 Title = video.Title,
                 PlayNumber = video.Play > 0 ? Format.FormatNumber(video.Play) : "--",
                 CreateTime = DateTimeOffset.FromUnixTimeSeconds(video.Created)
@@ -171,8 +186,7 @@ internal sealed class UserSpacePageCoordinator : IUserSpacePageCoordinator
         long mid,
         CancellationToken cancellationToken)
     {
-        var settings = await _client.GetSpaceSettingsAsync(mid, cancellationToken)
-            .ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
         var info = await _client.GetMyInfoAsync(cancellationToken).ConfigureAwait(false);
         if (info == null)
         {
@@ -182,9 +196,7 @@ internal sealed class UserSpacePageCoordinator : IUserSpacePageCoordinator
         cancellationToken.ThrowIfCancellationRequested();
         var nextExperience = info.LevelExp.NextExp;
         return new MySpaceProfileSnapshot(
-            settings?.Toutu?.Limg is { Length: > 0 } background
-                ? $"https://i0.hdslb.com/{background}"
-                : "avares://DownKyi.Desktop/Resources/backgound/9-绿荫秘境.png",
+            "avares://DownKyi.Desktop/Resources/backgound/9-绿荫秘境.png",
             info.Face,
             info.Name,
             info.Sex switch

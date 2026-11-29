@@ -50,8 +50,8 @@ public static partial class ParseEntrance
             return false;
         }
 
-        var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        return segments.Length == 1
+        var segments = uri.AbsolutePath.Split('/', 2, StringSplitOptions.RemoveEmptyEntries);
+        return segments.Length > 0
             && long.TryParse(segments[0], NumberStyles.None, CultureInfo.InvariantCulture, out mid);
     }
 }

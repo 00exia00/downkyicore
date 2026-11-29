@@ -6,6 +6,18 @@ using JsonException = Newtonsoft.Json.JsonException;
 
 namespace DownKyi.Core.BiliApi;
 
+public enum BilibiliFailureKind
+{
+    InvalidResponse,
+    Authentication,
+    AccessDenied,
+    NotFound,
+    RateLimited,
+    Transient,
+    PreviewOnly,
+    MissingMedia
+}
+
 public sealed class BilibiliApiResponseException : InvalidOperationException
 {
     public BilibiliApiResponseException()
@@ -33,11 +45,22 @@ public sealed class BilibiliApiResponseException : InvalidOperationException
         ArgumentException.ThrowIfNullOrWhiteSpace(operation);
         Operation = operation;
         Code = code;
+        FailureKind = code switch
+        {
+            -101 => BilibiliFailureKind.Authentication,
+            -403 or -10403 => BilibiliFailureKind.AccessDenied,
+            -404 or 10015002 => BilibiliFailureKind.NotFound,
+            -352 or -412 or -509 => BilibiliFailureKind.RateLimited,
+            -500 or 500 or 503 => BilibiliFailureKind.Transient,
+            _ => BilibiliFailureKind.InvalidResponse
+        };
     }
 
     public string Operation { get; }
 
     public int? Code { get; }
+
+    public BilibiliFailureKind FailureKind { get; init; }
 }
 
 internal static class BiliApiRequest

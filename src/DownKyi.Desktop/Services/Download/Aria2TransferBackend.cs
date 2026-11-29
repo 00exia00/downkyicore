@@ -43,14 +43,15 @@ internal sealed partial class Aria2TransferBackend : ITransferBackend
         ILoggerFactory loggerFactory,
         ILogger<Aria2TransferBackend> logger,
         bool ownsAriaServer,
-        LocalAriaRpcEndpoint? localEndpoint)
+        LocalAriaRpcEndpoint? localEndpoint,
+        AriaDownloadAddressResolver? addressResolver = null)
     {
         _networkSettings = networkSettings ?? throw new ArgumentNullException(nameof(networkSettings));
         _ariaClient = ariaClient ?? throw new ArgumentNullException(nameof(ariaClient));
         _clientRegistry = clientRegistry ?? throw new ArgumentNullException(nameof(clientRegistry));
         _diagnosticLogger = diagnosticLogger ?? throw new ArgumentNullException(nameof(diagnosticLogger));
         _httpsProxyAddress = ResolveHttpsProxyAddress(networkSettings);
-        _addressResolver = AriaDownloadAddressResolver.Create(_httpsProxyAddress);
+        _addressResolver = addressResolver ?? AriaDownloadAddressResolver.Create(_httpsProxyAddress);
         _loggerFactory = loggerFactory ?? throw new ArgumentNullException(nameof(loggerFactory));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _runtimeLifecycle = new Aria2RuntimeLifecycle(
@@ -196,14 +197,15 @@ internal sealed partial class Aria2TransferBackend : ITransferBackend
                 "download.transfer.aria2-rpc-rejected");
         }
 
-        _diagnosticLogger.LogAriaTaskStart(Name, activeGid, request.Urls.Count, _networkSettings);
+        _diagnosticLogger.LogAriaTaskStart(
+            Name, request.TaskId, activeGid, request.Urls.Count, _networkSettings);
         var ariaManager = new AriaManager(
             _ariaClient,
             _loggerFactory.CreateLogger<AriaManager>());
         DownloadProgress? lastProgress = null;
         EventHandler<AriaProgressEventArgs> progressHandler = (_, eventArgs) =>
         {
-            var progress = CreateProgress(activeGid, eventArgs);
+            var progress = CreateProgress(request.TaskId, activeGid, eventArgs);
             if (progress != null)
             {
                 lastProgress = progress;
@@ -440,7 +442,8 @@ internal sealed partial class Aria2TransferBackend : ITransferBackend
                !errorCode.StartsWith("rpc-", StringComparison.Ordinal);
     }
 
-    private DownloadProgress? CreateProgress(string activeGid, AriaProgressEventArgs eventArgs)
+    private DownloadProgress? CreateProgress(
+        DownloadTaskId taskId, string activeGid, AriaProgressEventArgs eventArgs)
     {
         if (!string.Equals(activeGid, eventArgs.Gid, StringComparison.Ordinal))
         {
@@ -452,6 +455,7 @@ internal sealed partial class Aria2TransferBackend : ITransferBackend
             : (float)eventArgs.CompletedLength / eventArgs.TotalLength * 100;
         _diagnosticLogger.LogSpeed(
             Name,
+            taskId,
             eventArgs.Gid,
             eventArgs.CompletedLength,
             eventArgs.TotalLength,

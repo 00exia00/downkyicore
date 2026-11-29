@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using DownKyi.Application.Downloads;
@@ -28,7 +29,7 @@ internal sealed class DownloadTaskAdmissionService : IDisposable
         _taskQueue = taskQueue ?? throw new ArgumentNullException(nameof(taskQueue));
     }
 
-    public async Task AdmitAsync(
+    public async Task<bool> AdmitAsync(
         DownloadingItem item,
         bool autoAddNumberSuffix,
         CancellationToken cancellationToken)
@@ -38,22 +39,50 @@ internal sealed class DownloadTaskAdmissionService : IDisposable
         await _admissionGate.WaitAsync(cancellationToken).ConfigureAwait(true);
         try
         {
-            item.DownloadBase.FilePath = await DownloadOutputPathResolver.ResolveAdmissionCollisionAsync(
-                item.DownloadBase.FilePath,
-                autoAddNumberSuffix,
-                (candidate, token) => _tasks.IsOutputPathReservedAsync(
-                    candidate,
-                    DownloadOutputPathKey.UsesCaseInsensitiveComparison,
-                    token),
-                cancellationToken).ConfigureAwait(true);
+            var duplicateQuery = DownloadDuplicateQueryFactory.Create(item);
+            var existing = await _tasks.FindDuplicatesAsync(duplicateQuery, cancellationToken)
+                .ConfigureAwait(true);
+            if (existing.Active != null)
+            {
+                return false;
+            }
 
-            await _projections.AddDownloadingAsync(item, cancellationToken).ConfigureAwait(true);
+            var requestedPath = item.DownloadBase.FilePath;
+            while (true)
+            {
+                item.DownloadBase.FilePath = await DownloadOutputPathResolver.ResolveAdmissionCollisionAsync(
+                    requestedPath,
+                    autoAddNumberSuffix,
+                    (candidate, token) => _tasks.IsOutputPathReservedAsync(
+                        candidate,
+                        DownloadOutputPathKey.UsesCaseInsensitiveComparison,
+                        token),
+                    cancellationToken).ConfigureAwait(true);
+
+                var result = await _projections.TryAddDownloadingAsync(item, duplicateQuery, cancellationToken)
+                    .ConfigureAwait(true);
+                if (result == DownloadAdmissionResult.Duplicate)
+                {
+                    return false;
+                }
+
+                if (result == DownloadAdmissionResult.Added)
+                {
+                    break;
+                }
+
+                if (!autoAddNumberSuffix)
+                {
+                    throw new IOException("The selected output path was reserved by another download.");
+                }
+            }
 
             // Once persisted, admission must finish even if the originating UI operation is canceled.
             _downloadLists.AddDownloading(item);
             await _taskQueue.EnqueueAsync(
                 new DownloadTaskId(item.DownloadBase.Id),
                 CancellationToken.None).ConfigureAwait(true);
+            return true;
         }
         finally
         {

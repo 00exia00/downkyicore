@@ -26,6 +26,10 @@ internal class PublicationMedia : ObservableObject
         set => SetProperty(ref _coverUrl, value);
     }
 
+    public int? PartCount { get; init; }
+    public bool HasMultipleParts => PartCount > 1;
+    public string PartCountText => PartCount.HasValue ? $"共 {PartCount.Value} 个视频" : string.Empty;
+
     public long Avid { get; set; }
     public string Bvid { get; set; } = string.Empty;
 

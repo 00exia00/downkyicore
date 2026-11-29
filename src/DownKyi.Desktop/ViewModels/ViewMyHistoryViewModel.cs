@@ -142,6 +142,9 @@ internal class ViewMyHistoryViewModel : ViewModelBase
         Medias = new RangeObservableCollection<HistoryMedia>();
 
         #endregion
+
+        Medias.CollectionChanged += (_, _) => DownloadCommandGate.SetScope(
+            string.Join('\n', CreateDownloadItems().Select(item => $"{item.Kind}:{item.Source}")));
     }
 
     #region 命令申明
@@ -158,7 +161,7 @@ internal class ViewMyHistoryViewModel : ViewModelBase
     /// </summary>
     protected internal override void ExecuteBackSpace()
     {
-        CancelOperations();
+        CancelLoadOperations();
         InitView();
 
         ArrowBack.Fill = DictionaryResource.GetColor("ColorText");
@@ -242,6 +245,7 @@ internal class ViewMyHistoryViewModel : ViewModelBase
         _addToDownloadCommand ??= new DownKyiAsyncDelegateCommand(
             () => AddToDownloadAsync(true),
             _logger,
+            canExecute: () => !IsDisposed && Medias.Count > 0,
             executionGate: DownloadCommandGate);
 
     /// <summary>
@@ -254,12 +258,13 @@ internal class ViewMyHistoryViewModel : ViewModelBase
         _addAllToDownloadCommand ??= new DownKyiAsyncDelegateCommand(
             () => AddToDownloadAsync(false),
             _logger,
+            canExecute: () => !IsDisposed && Medias.Count > 0,
             executionGate: DownloadCommandGate);
 
     private RelayCommand? _cancelDownloadPreparationCommand;
 
     public RelayCommand CancelDownloadPreparationCommand =>
-        _cancelDownloadPreparationCommand ??= new RelayCommand(() => _downloadCancellation?.Cancel());
+        _cancelDownloadPreparationCommand ??= new RelayCommand(() => CancelAndDispose(ref _downloadCancellation));
 
     private DownKyiAsyncDelegateCommand? _loadMoreCommand;
 
@@ -290,17 +295,23 @@ internal class ViewMyHistoryViewModel : ViewModelBase
     /// <summary>
     /// 添加到下载
     /// </summary>
-    /// <param name="isOnlySelected"></param>
-    private async Task AddToDownloadAsync(bool isOnlySelected)
+    private ContentDownloadItem[] CreateDownloadItems()
     {
-        var cancellationToken = ReplaceCancellationSource(ref _downloadCancellation);
-        var items = Medias
+        return Medias
             .Where(media => media.Business is "archive" or "pgc")
             .Select(media => new ContentDownloadItem(
                 media.Url,
                 media.Business == "archive" ? DownloadInfoKind.Video : DownloadInfoKind.Bangumi,
                 media.IsSelected))
             .ToArray();
+    }
+
+    private async Task AddToDownloadAsync(bool isOnlySelected)
+    {
+        using var batchCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+            (_downloadCancellation ??= new CancellationTokenSource()).Token);
+        var cancellationToken = batchCancellation.Token;
+        var items = CreateDownloadItems();
         try
         {
             var addedCount = await _downloadCoordinator.AddAsync(
@@ -459,16 +470,21 @@ internal class ViewMyHistoryViewModel : ViewModelBase
 
     public override void OnNavigatedFrom(AppNavigationContext navigationContext)
     {
-        CancelOperations();
+        CancelLoadOperations();
         LoadingVisibility = false;
         _isLoadingPage = false;
         base.OnNavigatedFrom(navigationContext);
     }
 
-    private void CancelOperations()
+    private void CancelLoadOperations()
     {
         Interlocked.Increment(ref _loadVersion);
         CancelAndDispose(ref _loadCancellation);
+    }
+
+    private void CancelAllOperations()
+    {
+        CancelLoadOperations();
         CancelAndDispose(ref _downloadCancellation);
     }
 
@@ -476,7 +492,7 @@ internal class ViewMyHistoryViewModel : ViewModelBase
     {
         if (disposing && !IsDisposed)
         {
-            CancelOperations();
+            CancelAllOperations();
         }
 
         base.Dispose(disposing);

@@ -289,6 +289,43 @@ public sealed class AriaSecurityTests
     }
 
     [Fact]
+    public async Task OwnedAriaShutdownPersistsSessionBeforeFastExit()
+    {
+        using var settings = new TestSettingsStore();
+        var methods = new List<string>();
+        var client = new AriaClient(
+            "http://127.0.0.1",
+            6800,
+            "fixture-secret",
+            (_, parameters, cancellationToken) =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var request = JObject.Parse(parameters);
+                methods.Add(Assert.IsType<string>(request["method"]?.Value<string>()));
+                return Task.FromResult<string?>(new JObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["id"] = request["id"]?.DeepClone(),
+                    ["result"] = "OK"
+                }.ToString());
+            });
+        using var lifecycle = new Aria2RuntimeLifecycle(
+            settings.Store.Current.Network,
+            client,
+            new DownloadDiagnosticLogger(NullLogger<DownloadDiagnosticLogger>.Instance),
+            new AriaServer(NullLoggerFactory.Instance),
+            NullLogger<Aria2RuntimeLifecycle>.Instance,
+            ownsAriaServer: true,
+            new LocalAriaRpcEndpoint(6800, "fixture-secret"));
+
+        await lifecycle.StopAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            ["aria2.forcePauseAll", "aria2.saveSession", "aria2.forceShutdown"],
+            methods);
+    }
+
+    [Fact]
     public async Task PausedGidRefreshesCurrentCredentialsBeforeUnpause()
     {
         var requests = new List<JObject>();

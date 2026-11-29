@@ -104,6 +104,41 @@ public sealed class PlayUrlEnvelopeContractTests
     }
 
     [Fact]
+    public async Task WebPageTimeoutFallsBackToOrdinaryVideoEndpoint()
+    {
+        var requestCount = 0;
+        var apiBody = await File.ReadAllTextAsync(
+            Path.Combine(SampleDirectory, "playurl-video-data.json"),
+            TestContext.Current.CancellationToken);
+        var client = new StubBilibiliApiClient(async (request, cancellationToken) =>
+        {
+            requestCount++;
+            if (new Uri(request.RequestAddress).Host.Equals(
+                "www.bilibili.com",
+                StringComparison.OrdinalIgnoreCase))
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+                throw new InvalidOperationException("The webpage request should have been canceled.");
+            }
+
+            return apiBody;
+        });
+
+        var payload = await client.GetVideoPlayUrlWebPageAsync(
+            Keys,
+            1702204169,
+            1,
+            "BV1fixture",
+            2,
+            1,
+            TimeSpan.FromMilliseconds(50),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, requestCount);
+        Assert.Equal(80, Assert.Single(payload?.Dash.Video ?? []).Id);
+    }
+
+    [Fact]
     public async Task BangumiEndpointUsesResultVideoInfoEnvelope()
     {
         BilibiliHttpRequest? capturedRequest = null;

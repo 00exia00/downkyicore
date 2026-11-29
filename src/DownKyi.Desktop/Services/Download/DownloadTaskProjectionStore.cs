@@ -59,6 +59,50 @@ internal sealed class DownloadTaskProjectionStore : IDisposable
         ThrowStoreFailure(result.Error?.Message);
     }
 
+    public async Task<DownloadAdmissionResult> TryAddDownloadingAsync(
+        DownloadingItem downloadingItem,
+        DownloadDuplicateQuery duplicateQuery,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(downloadingItem);
+        ArgumentNullException.ThrowIfNull(duplicateQuery);
+        if (downloadingItem.DownloadBase == null)
+        {
+            throw new ArgumentException("A download draft requires base metadata.", nameof(downloadingItem));
+        }
+
+        var task = DownloadTaskProjectionMapper.CreateNewTask(downloadingItem, _clock.UtcNow);
+        _downloadingProjections[task.Id] = downloadingItem;
+        var result = await _tasks
+            .AddIfNoActiveDuplicateAsync(task, duplicateQuery, cancellationToken)
+            .ConfigureAwait(true);
+        if (result.IsSuccess)
+        {
+            return DownloadAdmissionResult.Added;
+        }
+
+        _downloadingProjections.TryRemove(task.Id, out _);
+        if (result.Error?.Code == "download.store.active_duplicate")
+        {
+            return DownloadAdmissionResult.Duplicate;
+        }
+
+        if (result.Error?.Code == "download.store.output_path_reserved")
+        {
+            return DownloadAdmissionResult.OutputReserved;
+        }
+
+        var existing = await _tasks.FindAsync(task.Id, cancellationToken).ConfigureAwait(true);
+        if (existing != null)
+        {
+            Publish(existing);
+            return DownloadAdmissionResult.Added;
+        }
+
+        ThrowStoreFailure(result.Error?.Message);
+        return DownloadAdmissionResult.Duplicate;
+    }
+
     public async Task<IReadOnlyList<DownloadingItem>> GetDownloadingAsync(
         CancellationToken cancellationToken = default)
     {

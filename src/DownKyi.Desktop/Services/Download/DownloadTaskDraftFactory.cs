@@ -80,8 +80,7 @@ internal static class DownloadTaskDraftFactory
                 PlayStreamType = ResolvePlayStreamType(video.TypeId),
                 DownloadStatus = DownloadStatus.NotStarted
             },
-            PlayUrl = page.PlayUrl
-                ?? throw new InvalidOperationException("A download draft requires a parsed playback URL.")
+            PlayUrl = page.PlayUrl!
         };
     }
 

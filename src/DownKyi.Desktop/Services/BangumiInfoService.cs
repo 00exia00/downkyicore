@@ -15,6 +15,7 @@ using DownKyi.Core.BiliApi.VideoStream.Models;
 using DownKyi.Core.Settings;
 using DownKyi.Core.Utils;
 using DownKyi.Presentation;
+using DownKyi.Services.Video;
 using DownKyi.Utils;
 
 namespace DownKyi.Services;
@@ -24,20 +25,24 @@ internal class BangumiInfoService : IInfoService
     private readonly BangumiSeason? _bangumiSeason;
     private readonly ISettingsStore _settingsStore;
     private readonly IBilibiliApiClient _client;
+    private readonly VideoInfoService _ordinaryVideo;
 
     public BangumiInfoService(
         ISettingsStore settingsStore,
-        IBilibiliApiClient client)
+        IBilibiliApiClient client,
+        VideoInfoService ordinaryVideo)
     {
         _settingsStore = settingsStore ?? throw new ArgumentNullException(nameof(settingsStore));
         _client = client ?? throw new ArgumentNullException(nameof(client));
+        _ordinaryVideo = ordinaryVideo ?? throw new ArgumentNullException(nameof(ordinaryVideo));
     }
 
     private BangumiInfoService(
         BangumiSeason bangumiSeason,
         ISettingsStore settingsStore,
-        IBilibiliApiClient client)
-        : this(settingsStore, client)
+        IBilibiliApiClient client,
+        VideoInfoService ordinaryVideo)
+        : this(settingsStore, client, ordinaryVideo)
     {
         _bangumiSeason = bangumiSeason ?? throw new ArgumentNullException(nameof(bangumiSeason));
     }
@@ -46,13 +51,14 @@ internal class BangumiInfoService : IInfoService
         string? input,
         ISettingsStore settingsStore,
         IBilibiliApiClient client,
+        VideoInfoService ordinaryVideo,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(settingsStore);
         ArgumentNullException.ThrowIfNull(client);
         if (input == null)
         {
-            return new BangumiInfoService(settingsStore, client);
+            return new BangumiInfoService(settingsStore, client, ordinaryVideo);
         }
 
         BangumiSeason? bangumiSeason = null;
@@ -87,8 +93,8 @@ internal class BangumiInfoService : IInfoService
         }
 
         return bangumiSeason == null
-            ? new BangumiInfoService(settingsStore, client)
-            : new BangumiInfoService(bangumiSeason, settingsStore, client);
+            ? new BangumiInfoService(settingsStore, client, ordinaryVideo)
+            : new BangumiInfoService(bangumiSeason, settingsStore, client, ordinaryVideo);
     }
 
     /// <summary>
@@ -135,7 +141,7 @@ internal class BangumiInfoService : IInfoService
                 Avid = episode.Aid,
                 Bvid = episode.Bvid,
                 Cid = episode.Cid,
-                EpisodeId = episode.EpisodeId,
+                EpisodeId = episode.Id > 0 ? episode.Id : episode.EpisodeId,
                 FirstFrame = episode.Cover,
                 Order = order,
                 Name = name,
@@ -226,12 +232,18 @@ internal class BangumiInfoService : IInfoService
 
                 // 标题
                 var name = !string.IsNullOrEmpty(episode.LongTitle) ? $"{episode.Title} {episode.LongTitle}" : episode.Title;
+                var ordinaryVideo = PlayStreamTypeResolver.ResolvePlayStreamType(episode.Link)
+                    == PlayStreamType.Video;
                 var page = new VideoPage
                 {
-                    Avid = episode.Aid,
-                    Bvid = episode.Bvid,
-                    Cid = episode.Cid,
-                    EpisodeId = episode.EpisodeId,
+                    Avid = ordinaryVideo && ParseEntrance.IsAvUrl(episode.Link)
+                        ? ParseEntrance.GetAvId(episode.Link) : episode.Aid,
+                    Bvid = ordinaryVideo && ParseEntrance.IsBvUrl(episode.Link)
+                        ? ParseEntrance.GetBvId(episode.Link)
+                        : episode.Bvid,
+                    Cid = ordinaryVideo ? 0 : episode.Cid,
+                    Page = ordinaryVideo ? ParseEntrance.GetVideoPageNumber(episode.Link) : 1,
+                    EpisodeId = ordinaryVideo ? -1 : episode.Id > 0 ? episode.Id : episode.EpisodeId,
                     FirstFrame = episode.Cover,
                     Order = order,
                     Name = name,
@@ -294,16 +306,30 @@ internal class BangumiInfoService : IInfoService
     /// 获取视频流的信息，从VideoPage返回
     /// </summary>
     /// <param name="page"></param>
-    public Task<PlayUrl?> GetVideoStreamAsync(VideoPage page, CancellationToken cancellationToken = default)
+    public Task ResolvePageIdentityAsync(VideoPage page, CancellationToken cancellationToken = default) =>
+        page.EpisodeId <= 0 ? _ordinaryVideo.ResolvePageIdentityAsync(page, cancellationToken) : Task.CompletedTask;
+
+    public Task<PlayUrl?> GetVideoStreamAsync(VideoPage page, CancellationToken cancellationToken = default) =>
+        GetVideoStreamAsync(page, VideoPagePlaybackMapper.GetRequirements(_settingsStore.Current), cancellationToken);
+
+    public Task<PlayUrl?> GetVideoStreamAsync(
+        VideoPage page, PlaybackRequirements requirements, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(page);
         cancellationToken.ThrowIfCancellationRequested();
-        return _client.GetBangumiPlayUrlAsync(
+        if (page.EpisodeId <= 0)
+        {
+            return _ordinaryVideo.GetVideoStreamAsync(page, requirements, cancellationToken);
+        }
+
+        return _client.GetBangumiPlayUrlWithFallbackAsync(
             page.Avid,
             page.Bvid,
             page.Cid,
             page.EpisodeId,
-            cancellationToken: cancellationToken);
+            requirements,
+            preferWebPage: true,
+            cancellationToken);
     }
 
     /// <summary>

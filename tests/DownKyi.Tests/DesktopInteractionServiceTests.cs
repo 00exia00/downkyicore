@@ -53,9 +53,10 @@ public sealed class DesktopInteractionServiceTests
     }
 
     [Theory]
-    [InlineData(42, AppRoute.MySpace)]
-    [InlineData(43, AppRoute.UserSpace)]
-    public void SearchUsesTypedUserSpaceRoutes(long targetMid, AppRoute expectedRoute)
+    [InlineData("uid:42", 42, AppRoute.MySpace)]
+    [InlineData("uid:43", 43, AppRoute.UserSpace)]
+    [InlineData("https://space.bilibili.com/43/upload/video" + AppConstant.ClipboardId, 43, AppRoute.UserSpace)]
+    public void SearchUsesTypedUserSpaceRoutes(string input, long targetMid, AppRoute expectedRoute)
     {
         using var settings = new TestSettingsStore();
         settings.Store.Update(current => current with
@@ -65,7 +66,7 @@ public sealed class DesktopInteractionServiceTests
         var navigation = new RecordingNavigationService();
         var search = new SearchService(settings.Store, navigation);
 
-        Assert.True(search.BiliInput($"uid:{targetMid}", AppRoute.Index));
+        Assert.True(search.BiliInput(input, AppRoute.Index));
 
         var request = Assert.Single(navigation.Requests);
         Assert.Equal(expectedRoute, request.Route);

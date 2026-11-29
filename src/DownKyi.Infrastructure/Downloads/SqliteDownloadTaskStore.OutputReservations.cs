@@ -11,6 +11,27 @@ public sealed partial class SqliteDownloadTaskStore
         DownloadTask task,
         CancellationToken cancellationToken)
     {
+        return await AddCoreAsync(task, duplicateQuery: null, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<OperationResult> AddIfNoActiveDuplicateAsync(
+        DownloadTask task,
+        DownloadDuplicateQuery duplicateQuery,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(duplicateQuery);
+        if (!duplicateQuery.Matches(task))
+        {
+            throw new ArgumentException("The duplicate query must describe the admitted task.", nameof(duplicateQuery));
+        }
+        return await AddCoreAsync(task, duplicateQuery, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<OperationResult> AddCoreAsync(
+        DownloadTask task,
+        DownloadDuplicateQuery? duplicateQuery,
+        CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(task);
         if (task.Phase == DownloadPhase.Deleted)
         {
@@ -22,6 +43,17 @@ public sealed partial class SqliteDownloadTaskStore
         using var transaction = BeginImmediateTransaction(connection);
         try
         {
+            if (duplicateQuery != null
+                && await HasActiveDuplicateCoreAsync(
+                    connection,
+                    transaction,
+                    duplicateQuery,
+                    cancellationToken).ConfigureAwait(false))
+            {
+                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                return ActiveDuplicate();
+            }
+
             if (task.Phase != DownloadPhase.Completed &&
                 await IsOutputPathReservedCoreAsync(
                     connection,
@@ -124,6 +156,14 @@ public sealed partial class SqliteDownloadTaskStore
         return OperationResult.Failure(new OperationError(
             "download.store.output_path_reserved",
             "The selected output path is already reserved by another active download.",
+            OperationErrorKind.Conflict));
+    }
+
+    private static OperationResult ActiveDuplicate()
+    {
+        return OperationResult.Failure(new OperationError(
+            "download.store.active_duplicate",
+            "An equivalent download is already active.",
             OperationErrorKind.Conflict));
     }
 

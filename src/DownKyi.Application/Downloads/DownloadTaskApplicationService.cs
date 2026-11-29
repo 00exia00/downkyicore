@@ -39,6 +39,26 @@ public sealed class DownloadTaskApplicationService : IDownloadTaskApplicationSer
         return OperationResult.Success(task);
     }
 
+    public async Task<OperationResult<DownloadTask>> AddIfNoActiveDuplicateAsync(
+        DownloadTask task,
+        DownloadDuplicateQuery duplicateQuery,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        ArgumentNullException.ThrowIfNull(duplicateQuery);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var result = await _store
+            .AddIfNoActiveDuplicateAsync(task, duplicateQuery, cancellationToken)
+            .ConfigureAwait(false);
+        if (!result.IsSuccess)
+        {
+            return OperationResult.Failure<DownloadTask>(RequireError(result));
+        }
+
+        Publish(task, DownloadTaskChangeKind.Added);
+        return OperationResult.Success(task);
+    }
+
     public Task<DownloadTask?> FindAsync(
         DownloadTaskId taskId,
         CancellationToken cancellationToken)
@@ -52,6 +72,15 @@ public sealed class DownloadTaskApplicationService : IDownloadTaskApplicationSer
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         return _store.GetUnfinishedAsync(cancellationToken);
+    }
+
+    public Task<DownloadDuplicateMatches> FindDuplicatesAsync(
+        DownloadDuplicateQuery duplicateQuery,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(duplicateQuery);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _store.FindDuplicatesAsync(duplicateQuery, cancellationToken);
     }
 
     public Task<bool> IsOutputPathReservedAsync(

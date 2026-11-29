@@ -21,6 +21,7 @@ internal sealed class NLogAsyncRollingFileSink : IAsyncDisposable
     private readonly SemaphoreSlim _flushGate = new(1, 1);
     private readonly object _writeGate = new();
     private readonly Queue<LogEventInfo> _deferredEvents = new();
+    private readonly string _eventFileName;
     private readonly IOException? _initializationFailure;
     private long _submittedEvents;
     private long _renderedBytes;
@@ -31,6 +32,7 @@ internal sealed class NLogAsyncRollingFileSink : IAsyncDisposable
     public NLogAsyncRollingFileSink(ApplicationLogOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        _eventFileName = GetEventFileName(Environment.ProcessId);
         _initializationFailure = File.Exists(_options.LogDirectory)
             ? new IOException("The configured log directory is an existing file.")
             : null;
@@ -46,7 +48,7 @@ internal sealed class NLogAsyncRollingFileSink : IAsyncDisposable
             FileName = Path.Combine(
                 _options.LogDirectory,
                 "${date:format=yyyy-MM-dd:universalTime=true}",
-                "events.jsonl"),
+                _eventFileName),
             Layout = new ApplicationLogJsonLayout(RecordRendered),
             ArchiveAboveSize = _options.MaxFileBytes,
             ArchiveSuffixFormat = "-{0:000}",
@@ -155,7 +157,13 @@ internal sealed class NLogAsyncRollingFileSink : IAsyncDisposable
         return Path.Combine(
             _options.LogDirectory,
             timestamp.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-            "events.jsonl");
+            _eventFileName);
+    }
+
+    internal static string GetEventFileName(int processId)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(processId, 0);
+        return $"events-{processId}.jsonl";
     }
 
     public NLogSinkMetrics GetMetrics()

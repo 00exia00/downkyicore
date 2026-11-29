@@ -76,8 +76,10 @@ public sealed class MediaAndHttpRuntimeArchitectureTests
         Assert.DoesNotContain("new DownloadBase", sessionSource, StringComparison.Ordinal);
         Assert.DoesNotContain("page.LoadTagsAsync", sessionSource, StringComparison.Ordinal);
 
-        Assert.Contains("DownloadListState", duplicateSource, StringComparison.Ordinal);
-        Assert.Contains("DownloadTaskProjectionStore", duplicateSource, StringComparison.Ordinal);
+        Assert.Contains("IDownloadTaskApplicationService", duplicateSource, StringComparison.Ordinal);
+        Assert.Contains("FindDuplicatesAsync", duplicateSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("DownloadListState", duplicateSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("DownloadTaskProjectionStore", duplicateSource, StringComparison.Ordinal);
         Assert.Contains("IUserNotificationService", duplicateSource, StringComparison.Ordinal);
         Assert.Contains("IAppDialogService", duplicateSource, StringComparison.Ordinal);
         Assert.DoesNotContain("ISettingsStore", duplicateSource, StringComparison.Ordinal);

@@ -227,7 +227,12 @@ public sealed class VideoTagLoadingTests : IDisposable
             Order = 1,
             OriginalPublishTime = new DateTime(2024, 1, 2),
             PublishTime = "2024-01-02",
-            PlayUrl = new DownKyi.Core.BiliApi.VideoStream.Models.PlayUrl(),
+            PlayUrl = new DownKyi.Core.BiliApi.VideoStream.Models.PlayUrl
+            {
+                Quality = 80,
+                VideoCodecid = 7,
+                Durl = [new DownKyi.Core.BiliApi.VideoStream.Models.PlayUrlDurl { Order = 1 }]
+            },
             VideoQuality = new VideoQuality
             {
                 Quality = 80,
@@ -281,8 +286,7 @@ public sealed class VideoTagLoadingTests : IDisposable
                 _projectionStore,
                 Queue);
             var duplicatePolicy = new DownloadDuplicatePolicy(
-                ListState,
-                _projectionStore,
+                _taskService,
                 desktop.Notifications,
                 desktop.Dialogs);
             Service = new AddToDownloadService(
@@ -373,6 +377,11 @@ public sealed class VideoTagLoadingTests : IDisposable
             return OperationResult.Success();
         }
 
+        public Task<OperationResult> AddIfNoActiveDuplicateAsync(
+            DownloadTask task,
+            DownloadDuplicateQuery duplicateQuery,
+            CancellationToken cancellationToken) => AddAsync(task, cancellationToken);
+
         public Task<OperationResult> ClearHistoryAsync(CancellationToken cancellationToken) =>
             Task.FromResult(OperationResult.Success());
 
@@ -397,6 +406,11 @@ public sealed class VideoTagLoadingTests : IDisposable
         public Task<IReadOnlyList<DownloadTask>> GetUnfinishedAsync(
             CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<DownloadTask>>(
                 Array.Empty<DownloadTask>());
+
+        public Task<DownloadDuplicateMatches> FindDuplicatesAsync(
+            DownloadDuplicateQuery duplicateQuery,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new DownloadDuplicateMatches(null, null));
 
         public Task<bool> IsOutputPathReservedAsync(
             string basePath,
